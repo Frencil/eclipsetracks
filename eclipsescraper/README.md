@@ -34,7 +34,7 @@ Events are listed in `../czml/events.txt` as `<iso date>,<path table url>[,bad]`
 Each event gets these files in `../czml/`, one document per component so the site can load them independently:
 
 * `<iso>.umbral_track.czml`: limits and central line, plus the document clock, which also covers the whole umbral shadow.
-* `<iso>.umbral_shadow.json`: the umbral shadow as a compact "sampled polygon": sample times stored once and vertex coordinates as integer deltas, about a third the size of the equivalent CZML. The site expands it into CZML packets (with no clock) using `../sampled_polygon.js`; `expand_sampled_polygon()` in `shadow.py` is the matching Python reference. Only for events with a modeled shadow.
+* `<iso>.umbral_shadow.json`: the umbral shadow as a compact "sampled polygon": sample times stored once and vertex coordinates as integer deltas, about a third the size of the equivalent CZML. The site expands it into CZML packets (with no clock) using `../src/lib/sampled_polygon.js`; `expand_sampled_polygon()` in `shadow.py` is the matching Python reference. Only for events with a modeled shadow.
 Plus one file for all events:
 
 * `events.json`: the site's event list, one event per line in `events.txt` order: type, regions, camera position, `"umbral_shadow": true/false` (whether to load the shadow), and `"bad": true` for events flagged bad (the site hides them). Each `czml` run updates the entries of the events it generates and keeps the others, so generating a single event leaves the index complete; events removed from `events.txt` are dropped and `bad` flags always come from `events.txt`.
