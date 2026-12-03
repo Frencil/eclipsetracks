@@ -13,8 +13,9 @@ main() {
     set -euo pipefail
 
     # Layout: $BASE/src (this repo), $BASE/releases/<release>, $BASE/current -> live release.
-    # (Globals, not locals: the EXIT trap runs after main has returned.)
-    BASE="${ECLIPSETRACKS_BASE:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
+    # (Globals, not locals: the EXIT trap runs after main has returned.) BASE is resolved
+    # to its physical path, so it's spelled the same however the script was invoked.
+    BASE="$(cd "${ECLIPSETRACKS_BASE:-$(dirname "${BASH_SOURCE[0]}")/../..}" && pwd -P)"
     SRC="$BASE/src" RELEASES="$BASE/releases" CURRENT="$BASE/current" KEEP=5
 
     # Non-interactive ssh doesn't read shell profiles, so load nvm's node/npm if present
@@ -37,13 +38,19 @@ main() {
     [ -L "$CURRENT" ] && LIVE="$(readlink -f "$CURRENT")"
 
     if [ "${1:-}" = "rollback" ]; then
-        local PREV
-        PREV="$(ls -1d "$RELEASES"/*/ | sed 's#/$##' | sort | grep -B1 -x -F "$LIVE" | head -n 1)"
-        if [ -z "$PREV" ] || [ "$PREV" = "$LIVE" ]; then
-            echo "No release older than $LIVE to roll back to" >&2
+        # Compare release names, not paths, so path spelling (symlinks) can't matter
+        local LIVE_NAME PREV_NAME
+        LIVE_NAME="$(basename "${LIVE:-none}")"
+        if ! ls -1 "$RELEASES" | grep -x -F "$LIVE_NAME" >/dev/null; then
+            echo "The live site (${LIVE:-none}) isn't one of the releases in $RELEASES" >&2
             exit 1
         fi
-        switch_to "$PREV" "$CURRENT"
+        PREV_NAME="$(ls -1 "$RELEASES" | sort | grep -B1 -x -F "$LIVE_NAME" | head -n 1)"
+        if [ "$PREV_NAME" = "$LIVE_NAME" ]; then
+            echo "No release older than $LIVE_NAME to roll back to" >&2
+            exit 1
+        fi
+        switch_to "$RELEASES/$PREV_NAME" "$CURRENT"
         return
     fi
 
