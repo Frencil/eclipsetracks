@@ -6,11 +6,18 @@
 #   deploy/deploy.sh             deploy origin/master
 #   deploy/deploy.sh rollback    switch back to the release before the live one
 #
+#   ECLIPSETRACKS_BRANCH=<branch> deploy/deploy.sh    deploy another branch (e.g. for testing)
+#
 # Everything is inside main(), which bash parses in full before running, because the git
-# checkout below can rewrite this file mid-deploy.
+# checkout below can rewrite this file mid-deploy. When it does, the deploy restarts with
+# the new version, so fixes to this script take effect in the deploy that ships them.
 
 main() {
     set -euo pipefail
+
+    # Fingerprint of the version of this script that's running (see the restart below)
+    local SELF_SUM
+    SELF_SUM="$(cksum < "${BASH_SOURCE[0]}")"
 
     # Layout: $BASE/src (this repo), $BASE/releases/<release>, $BASE/current -> live release.
     # (Globals, not locals: the EXIT trap runs after main has returned.) BASE is resolved
@@ -18,10 +25,25 @@ main() {
     BASE="$(cd "${ECLIPSETRACKS_BASE:-$(dirname "${BASH_SOURCE[0]}")/../..}" && pwd -P)"
     SRC="$BASE/src" RELEASES="$BASE/releases" CURRENT="$BASE/current" KEEP=5
 
-    # Non-interactive ssh doesn't read shell profiles, so load nvm's node/npm if present
-    if [ -s "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]; then
-        # shellcheck disable=SC1091
-        . "${NVM_DIR:-$HOME/.nvm}/nvm.sh" >/dev/null
+    # Non-interactive ssh doesn't read shell profiles, so load nvm's node/npm if present and
+    # select its default Node (falling back to the newest installed). nvm isn't written to
+    # run under errexit/nounset/pipefail, so those are off while it runs.
+    local NVM_SH="${NVM_DIR:-$HOME/.nvm}/nvm.sh"
+    if [ -s "$NVM_SH" ]; then
+        set +euo pipefail
+        # shellcheck disable=SC1090
+        . "$NVM_SH" --no-use
+        nvm use --silent default >/dev/null 2>&1 || nvm use --silent node >/dev/null 2>&1
+        set -euo pipefail
+    fi
+    if ! command -v npm >/dev/null 2>&1; then
+        echo "npm not found on PATH; install Node 22.12+ with npm (e.g. nvm install 22)" >&2
+        exit 1
+    fi
+    if ! node -e 'const [a, b] = process.versions.node.split(".").map(Number);
+                  process.exit(a > 22 || (a == 22 && b >= 12) ? 0 : 1)'; then
+        echo "Node 22.12+ required; found $(node -v) at $(command -v node)" >&2
+        exit 1
     fi
 
     # One deploy at a time
@@ -54,11 +76,24 @@ main() {
         return
     fi
 
-    # Update the source checkout to origin/master (fails if it has local changes)
-    git -C "$SRC" fetch --quiet origin master
-    git -C "$SRC" checkout --quiet --detach origin/master
+    # Update the source checkout to the branch (fails if it has local changes)
+    local BRANCH="${ECLIPSETRACKS_BRANCH:-master}"
+    git -C "$SRC" fetch --quiet origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"
+    git -C "$SRC" checkout --quiet --detach "origin/$BRANCH"
     local SHA REL
     SHA="$(git -C "$SRC" rev-parse --short HEAD)"
+
+    # If the checkout changed this script, restart the whole deploy with the new version
+    # (once: the restarted run is marked so it can't loop). The lock is released first so
+    # the new run can take it, and so a broken new version can't leave it held.
+    if [ -z "${ECLIPSETRACKS_RESTARTED:-}" ] &&
+       [ "$(cksum < "$SRC/deploy/deploy.sh")" != "$SELF_SUM" ]; then
+        echo "deploy.sh changed in $SHA; restarting the deploy with the new version"
+        cleanup
+        trap - EXIT
+        export ECLIPSETRACKS_RESTARTED=1 ECLIPSETRACKS_BASE="$BASE" ECLIPSETRACKS_BRANCH="$BRANCH"
+        exec bash "$SRC/deploy/deploy.sh" "$@"
+    fi
     REL="$RELEASES/$(date +%Y%m%d-%H%M%S)-$SHA"
     echo "Building $SHA into $REL"
 

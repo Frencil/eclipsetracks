@@ -48,19 +48,26 @@ Server layout (any base directory; the examples use `~/eclipsetracks`):
 
 ```
 ~/eclipsetracks/
+  deploy        copy of deploy/launcher.sh: the command you run
   src/          clone of this repo; builds run here, never served
   releases/     one directory per deploy: build output plus czml/ (hard-linked, no extra disk)
   current       symlink to the live release; the web server's document root
 ```
 
-To deploy: `~/eclipsetracks/src/deploy/deploy.sh`. It fetches `origin/master`, runs `npm ci` and the build into `releases/<time>-<sha>`, links in `czml/`, carries the live release's built assets forward (so pages opened just before a deploy can still load theirs), checks the result, and only then repoints `current`. Any failure leaves the live release as it was. It keeps the 5 newest releases. To switch back to the previous release: `deploy/deploy.sh rollback`.
+To deploy: `~/eclipsetracks/deploy`. It updates `src/` to `origin/master`, then runs `deploy/deploy.sh` from it, which runs `npm ci` and the build into `releases/<time>-<sha>`, links in `czml/`, carries the live release's built assets forward (so pages opened just before a deploy can still load theirs), checks the result, and only then repoints `current`. Any failure leaves the live release as it was. It keeps the 5 newest releases.
+
+* `~/eclipsetracks/deploy rollback` - switch back to the release before the live one
+* `ECLIPSETRACKS_BRANCH=<branch> ~/eclipsetracks/deploy` - deploy another branch, e.g. to try one out before merging
+
+Deploys correct themselves: the launcher always runs the newest `deploy.sh`, so a fix to it (even for a version that no longer runs at all) takes effect in the deploy that ships it. `deploy.sh` can also be run directly from `src/`; it then restarts itself if its update of `src/` changed it. The launcher is installed once and isn't updated by deploys, so it's kept minimal; re-copy it if `deploy/launcher.sh` ever changes.
 
 First-time setup:
 
-1. Install Node 22.12+ with npm for your user (no root needed), e.g. with [nvm](https://github.com/nvm-sh/nvm): `nvm install 22`. The deploy script loads nvm itself, since non-interactive ssh sessions don't read shell profiles.
+1. Install Node 22.12+ with npm for your user (no root needed) with [nvm](https://github.com/nvm-sh/nvm): run its install script, then `nvm install 22`. The deploy script loads nvm itself, since non-interactive ssh sessions don't read shell profiles, and checks for npm and the Node version before doing anything.
 2. `git clone https://github.com/Frencil/eclipsetracks.git ~/eclipsetracks/src`
-3. `~/eclipsetracks/src/deploy/deploy.sh`
-4. Point the site's document root at `~/eclipsetracks/current` (the web server must follow symlinks). If the document root path is fixed by the host, replace that directory with a symlink to `~/eclipsetracks/current`.
+3. `cp ~/eclipsetracks/src/deploy/launcher.sh ~/eclipsetracks/deploy`
+4. `~/eclipsetracks/deploy`
+5. Point the site's document root at `~/eclipsetracks/current` (the web server must follow symlinks). If the document root path is fixed by the host, replace that directory with a symlink to `~/eclipsetracks/current`.
 
 Only build output and `czml/` are ever served, so the repository itself (`.git/`, `eclipsescraper/`, `node_modules/`) is not web-accessible.
 
