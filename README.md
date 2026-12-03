@@ -34,6 +34,9 @@ $ npm install
 * `npm run dev` - dev server with hot reloading at <http://localhost:5173/>
 * `npm run build` - production build into `dist/` (not committed). Fails if Cesium's CDN doesn't have the installed Cesium version. Each build stamps a fresh cache-busting key into data (`czml/`) requests; built JS and CSS have content-hashed filenames
 * `npm run preview` - serve the production build (and `czml/`) at <http://localhost:4173/>
+* `npm run build:local` - production build into `dist/` with a `czml` symlink, so another web server (e.g. Apache) can serve `dist/` as the whole site. Builds use relative URLs, so this works at any path, such as <http://localhost/eclipsetracks/dist/>
+
+The repository root is source, not a servable site: `index.html` there is Vite's template (with an unfilled Cesium placeholder and a `/src/main.js` entry only Vite can serve), so pointing a web server at the repo root shows a blank page. Serve a build instead.
 
 To upgrade Cesium: `npm install cesium@latest`, then `npm run build`.
 

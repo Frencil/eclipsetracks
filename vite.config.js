@@ -64,6 +64,9 @@ function cacheKeyNow() {
 }
 
 export default defineConfig({
+    // Relative URLs, so a build works wherever it's served: the site root in production,
+    // or a sub-path such as http://localhost/eclipsetracks/dist/ for local testing
+    base: './',
     plugins: [svelte(), cesiumCdn(), czmlData()],
     define: {
         __CACHE_KEY__: JSON.stringify(cacheKeyNow()),

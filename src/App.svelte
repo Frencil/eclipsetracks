@@ -38,7 +38,7 @@
         <div class="info_block" style="text-align: center;">
             <!-- svelte-ignore a11y_invalid_attribute (reloads the current URL, as before) -->
             <h2><a href="">
-                <img src="/favicon.ico" alt="" style="vertical-align: baseline; width: 30px; margin-bottom: -3px;"> EclipseTracks<small>.org</small>
+                <img src="favicon.ico" alt="" style="vertical-align: baseline; width: 30px; margin-bottom: -3px;"> EclipseTracks<small>.org</small>
             </a></h2>
             <p class="text-muted">Interactive Solar Eclipses with CesiumJS</p>
         </div>
