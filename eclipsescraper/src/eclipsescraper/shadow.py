@@ -617,10 +617,10 @@ def shadow_window(elements):
 
 
 # Compact encoding of a polygon whose vertices are sampled over time ("sampled polygon"),
-# expanded into CZML in the browser by sampled_polygon.js. Plain CZML repeats every sample's
-# time for each vertex and carries a height that's always 0; this stores the times once and
-# each vertex's longitudes/latitudes as integer deltas, about a third of the size (and
-# compressing better). Lossless relative to the CZML it replaces: times are kept to the
+# expanded into CZML in the browser by src/lib/sampled_polygon.js. Plain CZML repeats every
+# sample's time for each vertex and carries a height that's always 0; this stores the times
+# once and each vertex's longitudes/latitudes as integer deltas, about a third of the size
+# (and compressing better). Lossless relative to the CZML it replaces: times are kept to the
 # millisecond and coordinates to 1e-4 degrees (~11 m).
 SAMPLED_POLYGON_FORMAT = "eclipsetracks.sampled_polygon"
 SAMPLED_POLYGON_VERSION = 1
@@ -679,7 +679,7 @@ def umbral_shadow_compact(iso, elements, n_vertices=48, tolerance_km=0.5, rgba=U
 
 def expand_sampled_polygon(compact):
     """CZML packets (a list of dicts, starting with the document packet, which has no clock)
-    for a compact sampled polygon. Reference implementation of sampled_polygon.js."""
+    for a compact sampled polygon. Reference implementation of src/lib/sampled_polygon.js."""
     if compact.get("format") != SAMPLED_POLYGON_FORMAT or compact.get("version") != SAMPLED_POLYGON_VERSION:
         raise ValueError("Not a version %d sampled polygon" % SAMPLED_POLYGON_VERSION)
     times = [t / compact["time_scale"] for t in _undeltas(compact["times"])]
