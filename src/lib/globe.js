@@ -11,6 +11,26 @@ Cesium.Ion.defaultAccessToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJqdGkiOi
 let viewer = null;
 let currentEvent = null;
 
+// The event's layers: their data sources (when loaded into the viewer), and whether each is
+// shown. Visibility carries over from event to event.
+const layers = {
+    umbralTrack: { dataSource: null, visible: true },
+    umbralShadow: { dataSource: null, visible: true },
+};
+
+// Show or hide a layer (see `layers`), for this event and the ones after it
+export function setLayerVisible(name, visible) {
+    const layer = layers[name];
+    layer.visible = visible;
+    if (layer.dataSource) { layer.dataSource.show = visible; }
+}
+
+function addLayer(name, dataSource) {
+    dataSource.show = layers[name].visible;
+    layers[name].dataSource = dataSource;
+    viewer.dataSources.add(dataSource);
+}
+
 // Whether we've tried to load the view state from the hash. Only ever do this exactly
 // once on page load _and_ don't also do a "fly-to" when doing it.
 let hasTriedToLoadUrlHash = false;
@@ -30,6 +50,10 @@ export function createGlobe(container) {
         imageryProviderViewModels: availableBaseLayers,
         selectedImageryProviderViewModel: defaultImageryProviderViewModel,
     });
+
+    // A new viewer has nothing loaded, whatever an earlier one had (development's hot
+    // updates can replace the viewer)
+    currentEvent = null;
 
     // Turn on day/night lighting
     viewer.scene.globe.enableLighting = true;
@@ -51,16 +75,19 @@ function onMoveEnd() {
     }
     window.history.pushState(
         currentEvent.iso,
-        'EclipseTracks.org | ' + currentEvent.iso + ' ' + currentEvent.type + ' Solar Eclipse',
+        'EclipseTracks.org | ' + currentEvent.date_string + ' ' + currentEvent.type + ' Solar Eclipse',
         '?show=' + currentEvent.iso + '#' + viewerToHash(viewer)
     );
 }
 
-// Replace whatever is loaded with the given event (see eclipses.svelte.js for its shape)
+// Replace whatever is loaded with the given event (see eclipses.svelte.js for its shape):
+// unload everything of the previous event, load this one's, and fly to it
 export function showEvent(event) {
     if (!viewer || event === currentEvent) { return; }
     currentEvent = event;
+    viewer.camera.cancelFlight();
     viewer.dataSources.removeAll(true);
+    for (const layer of Object.values(layers)) { layer.dataSource = null; }
 
     // Load the umbral track CZML into the viewer and set viewer camera/clock from hash if
     // necessary. The umbral shadow (if any) is a separate, much larger compact document
@@ -87,8 +114,10 @@ export function showEvent(event) {
             // Start the clock when flying to a new event
             viewer.clock.shouldAnimate = true;
         }
+    }).catch(err => {
+        console.error('Unable to load umbral track for ' + event.iso + ': ' + err);
     });
-    viewer.dataSources.add(trackDataSource);
+    addLayer('umbralTrack', trackDataSource);
 
     if (event.has_umbral_shadow) {
         const shadowDataSource = new Cesium.CzmlDataSource();
@@ -101,7 +130,7 @@ export function showEvent(event) {
         }).catch(err => {
             console.warn('Unable to load umbral shadow for ' + event.iso + ': ' + err);
         });
-        viewer.dataSources.add(shadowDataSource);
+        addLayer('umbralShadow', shadowDataSource);
     }
 
     // The viewer's clock follows the most recently added data source, but only the umbral

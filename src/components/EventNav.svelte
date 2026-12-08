@@ -1,7 +1,8 @@
 <script>
-    // Main navigation between events: two square buttons, for the previous and next events,
-    // each with that event's track map and date. Either is left blank when there's no such
-    // event.
+    // Main navigation between events: two square buttons, for the events just before and
+    // after the selected one in the whole (date-ordered) list, each with that event's track
+    // map and date. At either end of the list, that side's button is disabled: dimmed, with a
+    // blank space for the map and no date.
     import { eclipses } from '../lib/eclipses.svelte.js';
     import TrackMap from './track_map/TrackMap.svelte';
 
@@ -13,29 +14,31 @@
 
 <nav aria-label="Events" class="grid grid-cols-2 border-t border-surface-800">
     {#each sides as { event, label, direction } (direction)}
-        <div class="h-40 {direction === 'next' ? 'border-l border-surface-800' : ''}">
+        <button type="button" disabled={!event} onclick={() => eclipses.select(event.iso)}
+                aria-label={event ? `${label} event: ${event.date_string}, ${event.type}` : `No ${label.toLowerCase()} event`}
+                class="flex h-40 flex-col items-center justify-start gap-2 pt-4 text-surface-200
+                       enabled:hover:bg-surface-900 disabled:opacity-40
+                       {direction === 'next' ? 'border-l border-surface-800' : ''}">
+            <span class="flex items-center gap-1.5 text-sm font-semibold">
+                {#if direction === 'previous'}
+                    <svg width="8" height="10" viewBox="0 0 8 10" aria-hidden="true" class="fill-current">
+                        <path d="M8 0V10L0 5Z" />
+                    </svg>
+                {/if}
+                {label}
+                {#if direction === 'next'}
+                    <svg width="8" height="10" viewBox="0 0 8 10" aria-hidden="true" class="fill-current">
+                        <path d="M0 0V10L8 5Z" />
+                    </svg>
+                {/if}
+            </span>
             {#if event}
-                <button type="button" onclick={() => eclipses.select(event.iso)}
-                        aria-label="{label} event: {event.iso}, {event.type}"
-                        class="flex size-full cursor-pointer flex-col items-center justify-center gap-2
-                               text-surface-200 hover:bg-surface-900">
-                    <span class="flex items-center gap-1.5 text-sm font-semibold">
-                        {#if direction === 'previous'}
-                            <svg width="8" height="10" viewBox="0 0 8 10" aria-hidden="true" class="fill-current">
-                                <path d="M8 0V10L0 5Z" />
-                            </svg>
-                        {/if}
-                        {label}
-                        {#if direction === 'next'}
-                            <svg width="8" height="10" viewBox="0 0 8 10" aria-hidden="true" class="fill-current">
-                                <path d="M0 0V10L8 5Z" />
-                            </svg>
-                        {/if}
-                    </span>
+                <!-- Keyed by event, so a map never shows a moment of the last event's track -->
+                {#key event.iso}
                     <TrackMap id={event.iso} width={140} height={80} label="" />
-                    <span class="text-sm text-surface-300">{event.iso}</span>
-                </button>
+                {/key}
+                <span class="text-sm text-surface-300">{event.date_string}</span>
             {/if}
-        </div>
+        </button>
     {/each}
 </nav>

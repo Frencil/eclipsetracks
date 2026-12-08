@@ -41,7 +41,7 @@
         {@render placeholder()}
     {:then outline}
         <TrackMapGraphic {outline} {width} {height} type={event.type}
-                         label={label ?? event.iso + ' ' + event.type + ' eclipse track'} {...options} />
+                         label={label ?? event.date_string + ' ' + event.type + ' eclipse track'} {...options} />
     {:catch err}
         {@render placeholder('Track map unavailable: ' + err.message)}
     {/await}

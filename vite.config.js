@@ -55,6 +55,22 @@ function czmlData() {
     };
 }
 
+// In development, editing a module under src/lib/ reloads the whole page. Those modules hold
+// page-wide state (the Cesium viewer, the event index and selection, caches), and hot-swapping
+// one would leave the page with two copies: the components still using the old one and
+// anything reloaded using the new. Svelte components still update in place.
+function reloadOnLibChange() {
+    const lib = path.resolve('src/lib') + path.sep;
+    return {
+        name: 'eclipsetracks:reload-on-lib-change',
+        hotUpdate({ file }) {
+            if (this.environment.name !== 'client' || !file.startsWith(lib)) { return; }
+            this.environment.hot.send({ type: 'full-reload' });
+            return [];
+        },
+    };
+}
+
 // Cache-busting key for data fetches (czml/), local time to the second of the build,
 // e.g. 2026-11-02T16:57:04. Built JS/CSS doesn't need one: Vite hashes their filenames.
 function cacheKeyNow() {
@@ -68,7 +84,7 @@ export default defineConfig({
     // Relative URLs, so a build works wherever it's served: the site root in production,
     // or a sub-path such as http://localhost/eclipsetracks/dist/ for local testing
     base: './',
-    plugins: [tailwindcss(), svelte(), cesiumCdn(), czmlData()],
+    plugins: [tailwindcss(), svelte(), cesiumCdn(), czmlData(), reloadOnLibChange()],
     define: {
         __CACHE_KEY__: JSON.stringify(cacheKeyNow()),
     },

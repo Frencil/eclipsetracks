@@ -8,6 +8,16 @@ export function ucwords(str) {
     return str.toLowerCase().replace(/\b[a-z]/g, letter => letter.toUpperCase());
 }
 
+// Dates as shown everywhere in the UI: "Apr 3, 1999". Event dates are UTC (an ISO date
+// alone parses as UTC midnight), so they're formatted in UTC too.
+const dateFormat = new Intl.DateTimeFormat('en-US', {
+    month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC',
+});
+
+export function formatDate(date) {
+    return dateFormat.format(date);
+}
+
 export function formatRegionString(regions) {
     if (regions.length == 0) { return 'None'; }
     let regionString = '';
@@ -44,9 +54,11 @@ class Eclipses {
             // Some events are known bad (they freeze Cesium) so let's skip those
             if (json.bad) { continue; }
             const iso = json.iso;
+            const date = new Date(iso);
             events[iso] = Object.freeze({
                 iso,
-                date: new Date(iso),
+                date,
+                date_string: formatDate(date),
                 type: json.type,
                 regions: json.regions,
                 region_string: formatRegionString(json.regions),

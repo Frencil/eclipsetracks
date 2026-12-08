@@ -1,8 +1,10 @@
 <script>
     import { onMount, untrack } from 'svelte';
-    import { createGlobe, showEvent } from './lib/globe.js';
+    import { createGlobe, setLayerVisible, showEvent } from './lib/globe.js';
+    import { LAYERS, layerVisibility } from './lib/layers.svelte.js';
     import { eclipses, ucwords } from './lib/eclipses.svelte.js';
     import EventNav from './components/EventNav.svelte';
+    import LayerToggles from './components/LayerToggles.svelte';
     import SidePanel from './components/SidePanel.svelte';
     import TrackMap from './components/track_map/TrackMap.svelte';
 
@@ -27,8 +29,11 @@
         };
     });
 
-    // Whenever the selected event changes: show it on the globe, record it in the URL
-    // (keeping any camera/clock hash), and log it in Piwik
+    // Whenever the selected event changes: show it on the globe, record it in the URL, and log
+    // it in Piwik. The first event keeps any camera/clock hash the page was opened with (the
+    // globe applies it); later ones drop the previous event's, and the globe writes a new
+    // one once it has flown to the event.
+    let firstEvent = true;
     $effect(() => {
         const event = eclipses.selected;
         if (!event) { return; }
@@ -36,11 +41,19 @@
             showEvent(event);
             window.history.pushState(
                 event.iso,
-                'EclipseTracks.org | ' + event.iso + ' ' + ucwords(event.type) + ' Solar Eclipse',
-                '?show=' + event.iso + document.location.hash
+                'EclipseTracks.org | ' + event.date_string + ' ' + ucwords(event.type) + ' Solar Eclipse',
+                '?show=' + event.iso + (firstEvent ? document.location.hash : '')
             );
+            firstEvent = false;
             window._paq?.push(['trackPageView', '[Eclipse ISO] ' + event.iso]);
         });
+    });
+
+    // Keep the globe's layers in step with their toggles
+    $effect(() => {
+        for (const { name, planned } of LAYERS) {
+            if (!planned) { setLayerVisible(name, layerVisibility[name]); }
+        }
     });
 </script>
 
@@ -50,9 +63,10 @@
 
         {#if eclipses.selected}
             {@const event = eclipses.selected}
-            <section class="space-y-3 px-4">
-                <p class="text-sm text-surface-300">{event.iso} · {ucwords(event.type)}</p>
+            <section class="w-[280px] mx-4 space-y-3">
+                <p class="text-sm text-surface-300">{event.date_string} · {ucwords(event.type)}</p>
                 <TrackMap id={event.iso} width={280} height={140} />
+                <LayerToggles {event} />
             </section>
 
             <!-- Previous / next, at the bottom of the column -->

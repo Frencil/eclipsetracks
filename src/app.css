@@ -20,6 +20,12 @@
         overflow: hidden;
     }
 
+    /* Every button of ours gets the pointer (Tailwind's preflight gives them the default
+       arrow); disabled ones keep the arrow */
+    :is(button, [role='button']):not(:disabled) {
+        cursor: pointer;
+    }
+
     /* Tailwind's preflight makes images and SVGs block-level and fluid, but Cesium's
        widgets are styled for browser defaults (e.g. the navigation help's inline icons) */
     .cesium-viewer :is(img, svg, video) {
