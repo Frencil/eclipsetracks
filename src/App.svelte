@@ -2,7 +2,9 @@
     import { onMount, untrack } from 'svelte';
     import { createGlobe, showEvent } from './lib/globe.js';
     import { eclipses, ucwords } from './lib/eclipses.svelte.js';
+    import EventNav from './components/EventNav.svelte';
     import SidePanel from './components/SidePanel.svelte';
+    import TrackMap from './components/track_map/TrackMap.svelte';
 
     let cesiumContainer;
 
@@ -43,7 +45,22 @@
 </script>
 
 <SidePanel bind:expanded={panelExpanded}>
-    <h1 class="h4 p-4 pr-14">EclipseTracks</h1>
+    <div class="flex min-h-full flex-col">
+        <h1 class="h4 p-4 pr-14">EclipseTracks</h1>
+
+        {#if eclipses.selected}
+            {@const event = eclipses.selected}
+            <section class="space-y-3 px-4">
+                <p class="text-sm text-surface-300">{event.iso} · {ucwords(event.type)}</p>
+                <TrackMap id={event.iso} width={280} height={140} />
+            </section>
+
+            <!-- Previous / next, at the bottom of the column -->
+            <div class="mt-auto pt-4">
+                <EventNav />
+            </div>
+        {/if}
+    </div>
 </SidePanel>
 
 <!-- The globe fills the screen, less the expanded panel where there's room for both. On

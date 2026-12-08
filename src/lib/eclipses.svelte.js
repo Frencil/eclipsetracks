@@ -29,6 +29,9 @@ class Eclipses {
     events = $state.raw({});
     selectedIso = $state(null);
     selected = $derived(this.selectedIso ? this.events[this.selectedIso] : null);
+    // The events before and after the selected one, in index (date) order, if any
+    previous = $derived(this.#neighbor(-1));
+    next = $derived(this.#neighbor(1));
 
     async load() {
         const response = await fetch('czml/events.json?r=' + __CACHE_KEY__);
@@ -64,6 +67,11 @@ class Eclipses {
     nearestFutureIso() {
         const today = new Date().toISOString().substr(0, 10);
         return this.isos.find(iso => iso > today) || this.isos[this.isos.length - 1];
+    }
+
+    #neighbor(step) {
+        const i = this.isos.indexOf(this.selectedIso);
+        return i < 0 ? null : (this.events[this.isos[i + step]] ?? null);
     }
 
     select(iso) {

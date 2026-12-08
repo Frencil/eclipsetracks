@@ -10,9 +10,11 @@ EclipseTracks.org is an entirely static, client-side application: a [Svelte](htt
 
 * `index.html` - page shell (Vite's entry point)
 * `src/` - application source
-  * `App.svelte`, `components/` - the UI: a collapsible side panel beside the globe
+  * `App.svelte`, `components/` - the UI: a collapsible side panel beside the globe, with the selected event and previous/next navigation
   * `lib/globe.js` - owns the Cesium viewer and everything loaded into it; the UI drives it, and Cesium objects are never put in Svelte state
   * `lib/eclipses.svelte.js` - the event index and the selected event
+  * `components/track_map/` - track maps: `<TrackMap id="<iso>" width={…} height={…} />` draws a small, high-contrast map of any event's track, at any size, from any component. It loads everything it needs itself; `TrackMapGraphic.svelte` is the drawing alone, and `MapDefs.svelte` the shapes all maps share (land and event type symbols), mounted once per page on first use
+  * `lib/track_map/` - the maps' data and geometry: land from [world-atlas](https://github.com/topojson/world-atlas) (Natural Earth 1:110m), each event's track outline from its track CZML, and framing with an SVG viewBox. Equirectangular, except for tracks around a pole, which get a rotated polar (azimuthal equidistant) map
   * `lib/url_state.js` - the selected event in `?show=<iso>`, camera/clock state compressed into the URL hash
   * `lib/sampled_polygon.js` - expands compact umbral shadow files into CZML
   * `app.css` - global styles: Tailwind, Skeleton and the theme. The site is always in dark mode
