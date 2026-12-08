@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+import tailwindcss from '@tailwindcss/vite';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -67,7 +68,7 @@ export default defineConfig({
     // Relative URLs, so a build works wherever it's served: the site root in production,
     // or a sub-path such as http://localhost/eclipsetracks/dist/ for local testing
     base: './',
-    plugins: [svelte(), cesiumCdn(), czmlData()],
+    plugins: [tailwindcss(), svelte(), cesiumCdn(), czmlData()],
     define: {
         __CACHE_KEY__: JSON.stringify(cacheKeyNow()),
     },

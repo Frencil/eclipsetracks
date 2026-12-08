@@ -4,13 +4,6 @@
 
 import { isoFromUrl } from './url_state.js';
 
-const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
-                'August', 'September', 'October', 'November', 'December'];
-
-export function formatDate(date) {
-    return MONTHS[date.getUTCMonth()] + ' ' + date.getUTCDate() + ', ' + date.getUTCFullYear();
-}
-
 export function ucwords(str) {
     return str.toLowerCase().replace(/\b[a-z]/g, letter => letter.toUpperCase());
 }
@@ -30,17 +23,10 @@ export function formatRegionString(regions) {
     return regionString;
 }
 
-// First year of the decade an iso falls in
-export function decadeOf(iso) {
-    return parseInt(iso.substr(0, 3)) * 10;
-}
-
 class Eclipses {
     // isos in index order, and events keyed by iso
     isos = $state.raw([]);
     events = $state.raw({});
-    // The iso the page opened on (from the URL or the next upcoming event)
-    initialIso = $state.raw(null);
     selectedIso = $state(null);
     selected = $derived(this.selectedIso ? this.events[this.selectedIso] : null);
 
@@ -72,9 +58,7 @@ class Eclipses {
         this.events = events;
 
         // Determine the event to show first (from URL or the next occurring event)
-        const target = isoFromUrl(iso => iso in events) || this.nearestFutureIso();
-        this.initialIso = target;
-        this.selectedIso = target;
+        this.selectedIso = isoFromUrl(iso => iso in events) || this.nearestFutureIso();
     }
 
     nearestFutureIso() {

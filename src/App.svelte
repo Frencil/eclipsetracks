@@ -2,15 +2,27 @@
     import { onMount, untrack } from 'svelte';
     import { createGlobe, showEvent } from './lib/globe.js';
     import { eclipses, ucwords } from './lib/eclipses.svelte.js';
-    import NowShowing from './components/NowShowing.svelte';
-    import EventList from './components/EventList.svelte';
+    import SidePanel from './components/SidePanel.svelte';
 
     let cesiumContainer;
+
+    // The panel starts expanded only when the screen has room for it beside the globe: at
+    // least twice the panel's width (40rem, Tailwind's `sm` breakpoint). Crossing that width
+    // (e.g. rotating a phone) applies the default again.
+    const roomForPanel = window.matchMedia('(min-width: 40rem)');
+    let panelExpanded = $state(roomForPanel.matches);
 
     onMount(() => {
         const destroyGlobe = createGlobe(cesiumContainer);
         eclipses.load().catch(err => console.error(err));
-        return destroyGlobe;
+
+        const onRoomChange = event => (panelExpanded = event.matches);
+        roomForPanel.addEventListener('change', onRoomChange);
+
+        return () => {
+            roomForPanel.removeEventListener('change', onRoomChange);
+            destroyGlobe();
+        };
     });
 
     // Whenever the selected event changes: show it on the globe, record it in the URL
@@ -30,54 +42,12 @@
     });
 </script>
 
-<!-- Main Nav Container -->
-<div id="navContainer">
+<SidePanel bind:expanded={panelExpanded}>
+    <h1 class="h4 p-4 pr-14">EclipseTracks</h1>
+</SidePanel>
 
-    <!-- title block -->
-    <div class="nav_block" id="nav_title">
-        <div class="info_block" style="text-align: center;">
-            <!-- svelte-ignore a11y_invalid_attribute (reloads the current URL, as before) -->
-            <h2><a href="">
-                <img src="favicon.ico" alt="" style="vertical-align: baseline; width: 30px; margin-bottom: -3px;"> EclipseTracks<small>.org</small>
-            </a></h2>
-            <p class="text-muted">Interactive Solar Eclipses with CesiumJS</p>
-        </div>
-    </div>
-
-    <!-- now showing block -->
-    <div class="nav_block" id="nav_showing">
-        <h3>Now Showing</h3>
-        <div class="info_block" id="now_showing">
-            <NowShowing event={eclipses.selected} />
-        </div>
-    </div>
-
-    <!-- nav / other eclipses block -->
-    <div class="nav_block" id="nav_other">
-        <h3>Past and Future Eclipses</h3>
-        {#if eclipses.initialIso}
-            <EventList />
-        {:else}
-            <div id="other_eclipses"><h4>...</h4></div>
-        {/if}
-    </div>
-
-    <!-- credits block -->
-    <div class="nav_block" id="nav_credits">
-        <div class="info_block">
-            <p class="text-muted">
-                <!-- svelte-ignore a11y_invalid_attribute -->
-                &copy; 2026 <a href="">EclipseTracks.org</a><br>
-                Built and maintained by: <a href="https://www.frencil.com" target="_new">Christoph Clark (Frencil)</a>
-                <br>
-                Source code: <a href="https://github.com/Frencil/eclipsetracks" target="_new">github.com/Frencil/eclipsetracks</a>
-                <br>
-                Base data from: <a href="http://eclipse.gsfc.nasa.gov/solar.html" target="_new">Fred Espenak, NASA's GSFC</a>
-            </p>
-        </div>
-    </div>
-
-</div>
-
-<!-- Cesium Container -->
-<div id="cesiumContainer" bind:this={cesiumContainer}></div>
+<!-- The globe fills the screen, less the expanded panel where there's room for both. On
+     narrower screens the expanded panel overlays the globe instead. The globe resizes at
+     once rather than animating with the panel, so Cesium resizes once per toggle. -->
+<div bind:this={cesiumContainer}
+     class="absolute inset-y-0 right-0 left-0 {panelExpanded ? 'sm:left-80' : ''}"></div>

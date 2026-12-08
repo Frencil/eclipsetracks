@@ -1,0 +1,31 @@
+/* Global styles: Tailwind, Skeleton (utilities and component styles), and our theme.
+   Tailwind scans only our own source for class names: the repo root also holds large data
+   (czml/) and the Python scraper. */
+@import 'tailwindcss' source(none);
+@source '../index.html';
+@source './';
+
+@import '@skeletonlabs/skeleton';
+@import '@skeletonlabs/skeleton-svelte';
+@import './theme.css';
+
+/* The site is always dark: `dark` on <html> (index.html) turns on Tailwind's dark variant,
+   which Skeleton uses to set color-scheme and so its light-dark() colors */
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+    html, body {
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+    }
+
+    /* Tailwind's preflight makes images and SVGs block-level and fluid, but Cesium's
+       widgets are styled for browser defaults (e.g. the navigation help's inline icons) */
+    .cesium-viewer :is(img, svg, video) {
+        display: revert;
+        vertical-align: revert;
+        max-width: revert;
+        height: revert;
+    }
+}
