@@ -76,11 +76,10 @@ export function viewerToHash(viewer) {
     );
 }
 
-// Apply the camera/clock state in the URL hash to the viewer. Returns whether it succeeded.
-export function hashToViewer(viewer) {
-    const decompressedString = LZString.decompressFromEncodedURIComponent(
-        document.location.hash.slice(1)
-    );
+// Apply camera/clock state from a URL hash (by default, the URL's) to the viewer. Returns
+// whether it succeeded.
+export function hashToViewer(viewer, hash = document.location.hash) {
+    const decompressedString = LZString.decompressFromEncodedURIComponent(hash.slice(1));
     if (!decompressedString || !decompressedString.length) {
         return false;
     }

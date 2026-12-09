@@ -67,6 +67,12 @@ function addLayer(name, dataSource) {
 // Whether we've tried to load the view state from the hash. Only ever do this exactly
 // once on page load _and_ don't also do a "fly-to" when doing it.
 let hasTriedToLoadUrlHash = false;
+// The hash the page was opened with, kept for the first event: the URL's may have changed by
+// the time that event is set up (see showEvent())
+const openingHash = document.location.hash;
+// An event's camera and clock setup (see showEvent()), when it loaded while the tracks were
+// shown, to run when the event is shown again
+let pendingSetUp = null;
 let urlLoadHashSucceeded = false;
 let hasDeferredMoveEndFromUrlHashLoad = false;
 
@@ -95,6 +101,7 @@ export function createGlobe(container) {
     looked = false;
     fade = null;
     resumeAnimating = false;
+    pendingSetUp = null;
     globeFade = new GlobeFade(viewer);
     manyTracks = new ManyTracks(viewer.scene, themeColor('--color-warning-500'));
     trackLineColors = {
@@ -163,6 +170,7 @@ export function viewHash() {
 // things: they're only hidden (by applyModeLook()), so switching back costs nothing.
 function clearEvent() {
     viewer.camera.cancelFlight();
+    pendingSetUp = null;
     viewer.dataSources.removeAll(true);
     currentEvent = null;
     for (const layer of Object.values(layers)) { layer.dataSource = null; }
@@ -266,8 +274,10 @@ function cancelFade() {
 // Show the given event (see eclipses.svelte.js for its shape), in 'event' mode. A new event
 // replaces the one loaded: its layers load, its clock starts, and, with flyTo, the camera
 // flies to it; otherwise the camera stays where it is (as when it was picked from the tracks
-// on the globe), and the URL gets its hash once it's loaded. Returns whether the event was
-// the one already loaded (shown again as it was).
+// on the globe), and the URL gets its hash once it's loaded. All of that waits, if the event
+// finishes loading while the tracks are shown, until it's shown again. Returns whether the
+// event was the one already loaded and set up (shown again as it was, so its view is the
+// URL's).
 export function showEvent(event, { flyTo = true } = {}) {
     if (!viewer) { return false; }
     looked = true;
@@ -275,7 +285,11 @@ export function showEvent(event, { flyTo = true } = {}) {
     // Back to the event already loaded: just show it again, with the camera where it is
     if (event === currentEvent) {
         setMode('event');
-        return true;
+        if (!pendingSetUp) { return true; }
+        // After the caller has recorded the event in the URL, which this then updates
+        queueMicrotask(pendingSetUp);
+        pendingSetUp = null;
+        return false;
     }
     clearEvent();
     setMode('event');
@@ -297,26 +311,31 @@ export function showEvent(event, { flyTo = true } = {}) {
                 central ? trackLineColors.central : trackLineColors.limit
             );
         }
-        // Loaded after leaving for the tracks: leave the camera (and any URL hash) alone,
-        // and start the clock when the event is shown again
-        if (mode !== 'event') {
-            resumeAnimating = true;
-            return;
-        }
-        if (!hasTriedToLoadUrlHash) {
-            hasTriedToLoadUrlHash = true;
-            urlLoadHashSucceeded = hashToViewer(viewer);
-            // The hash sets the camera and clock
-            if (urlLoadHashSucceeded) { return; }
-        }
-        viewer.clock.shouldAnimate = true;
-        if (flyTo) {
-            // The hash is recorded when the flight ends (onMoveEnd())
-            viewer.camera.flyTo({ destination: cameraPosition(czml) });
-        } else {
-            // The camera doesn't move, so record the hash now, in the entry made for the event
-            recordView(window.history.replaceState);
-        }
+        const setUp = () => {
+            if (currentEvent !== event || mode !== 'event') { return; }
+            // The event's clock, now: Cesium would copy it from the CZML on a later tick,
+            // after the view's been recorded
+            trackDataSource.clock?.getValue(viewer.clock);
+            if (!hasTriedToLoadUrlHash) {
+                hasTriedToLoadUrlHash = true;
+                urlLoadHashSucceeded = hashToViewer(viewer, openingHash);
+                // The hash sets the camera and clock
+                if (urlLoadHashSucceeded) {
+                    recordView(window.history.replaceState);
+                    return;
+                }
+            }
+            viewer.clock.shouldAnimate = true;
+            if (flyTo) {
+                // The hash is recorded when the flight ends (onMoveEnd())
+                viewer.camera.flyTo({ destination: cameraPosition(czml) });
+            } else {
+                // The camera doesn't move, so record the hash now, in the event's entry
+                recordView(window.history.replaceState);
+            }
+        };
+        // Loaded after leaving for the tracks: set up when shown again
+        if (mode === 'event') { setUp(); } else { pendingSetUp = setUp; }
     }).catch(err => {
         console.error('Unable to load umbral track for ' + event.iso + ': ' + err);
     });
