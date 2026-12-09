@@ -18,6 +18,11 @@ export function formatDate(date) {
     return dateFormat.format(date);
 }
 
+// An event's title, as its page and its track's tooltip show it: "Apr 8, 2024 · Total"
+export function eventTitle(event) {
+    return event.date_string + ' · ' + ucwords(event.type);
+}
+
 export function formatRegionString(regions) {
     if (regions.length == 0) { return 'None'; }
     let regionString = '';
@@ -38,6 +43,10 @@ class Eclipses {
     isos = $state.raw([]);
     events = $state.raw({});
     selectedIso = $state(null);
+    // Every region events are classified by, and the first and last years with events
+    regions = $derived([...new Set(Object.values(this.events).flatMap(e => e.regions))].sort());
+    firstYear = $derived(this.isos.length ? this.events[this.isos[0]].year : null);
+    lastYear = $derived(this.isos.length ? this.events[this.isos[this.isos.length - 1]].year : null);
     selected = $derived(this.selectedIso ? this.events[this.selectedIso] : null);
     // The events before and after the selected one, in index (date) order, if any
     previous = $derived(this.#neighbor(-1));
@@ -59,6 +68,7 @@ class Eclipses {
                 iso,
                 date,
                 date_string: formatDate(date),
+                year: date.getUTCFullYear(),
                 type: json.type,
                 regions: json.regions,
                 region_string: formatRegionString(json.regions),

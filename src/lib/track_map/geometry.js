@@ -7,8 +7,9 @@
 // around by drawing everything again 360 degrees to either side.
 //
 // Tracks that enclose a pole would only be a band along the edge of an equirectangular map,
-// so they get a polar map instead: an azimuthal equidistant projection centered on that pole
-// (see polarXY()). Land has one fixed path for each pole, and these maps are rotated to fit
+// and tracks entirely in high latitudes would be badly stretched east-west, so both get a
+// polar map instead: an azimuthal equidistant projection centered on that pole (see
+// polarXY() and polarPole()). Land has one fixed path for each pole, and these maps are rotated to fit
 // the track as well as framed.
 
 // Make a ring of [lon, lat] points drawable on a flat map. Rings that cross the
@@ -63,17 +64,32 @@ function round(v) {
     return Math.round(v * 10) / 10;
 }
 
+// Tracks that don't enclose a pole still get a polar map if they reach past the polar circle
+// and stay poleward of POLAR_EDGE the whole way: tracks that only pass near a pole on their
+// way to mid latitudes stay equirectangular, where most of their length isn't stretched.
+const POLAR_CIRCLE = 66.5;
+const POLAR_EDGE = 50;
+
+// The pole a track's map is centered on: the one it encloses, or the one it's close to
+// (see above); 1 north, -1 south, or 0 for an equirectangular map
+function polarPole(enclosed, { south, north }) {
+    if (enclosed) { return enclosed; }
+    if (south >= POLAR_EDGE && north >= POLAR_CIRCLE) { return 1; }
+    if (north <= -POLAR_EDGE && south <= -POLAR_CIRCLE) { return -1; }
+    return 0;
+}
+
 // A track's outline, from the CZML cartographicDegrees of its outline polygon
 // ([lon, lat, height, lon, lat, height, ...]; the north limit, then the south limit back):
 // a ring of [lon, lat] points whose longitudes are unwrapped (continuous across the
-// antimeridian, so possibly outside ±180), its path, bounds and the pole it encloses, if any
-// (see unwrapRing()), and for tracks around a pole their polar map points and path.
+// antimeridian, so possibly outside ±180), its path, bounds and the pole its map is centered
+// on, if any (see polarPole()), and for those tracks their polar map points and path.
 export function outlineFromDegrees(degrees) {
     const points = [];
     for (let i = 0; i < degrees.length; i += 3) {
         points.push([degrees[i], degrees[i + 1]]);
     }
-    const { ring, pole } = unwrapRing(points);
+    const { ring, pole: enclosed } = unwrapRing(points);
 
     // Shift whole turns so the track's middle longitude is within ±180
     const lons = ring.map(([lon]) => lon);
@@ -87,14 +103,17 @@ export function outlineFromDegrees(degrees) {
         east += shift;
     }
 
-    // On a polar map the track's own points already go around the pole: no closing along
-    // the edge needed
+    const bounds = { west, east, south: Math.min(...lats), north: Math.max(...lats) };
+    const pole = polarPole(enclosed, bounds);
+
+    // On a polar map the track's own points already go around the pole (if it encloses
+    // one): no closing along the edge needed
     const polarPoints = pole ? points.map(p => polarXY(p, pole)) : null;
 
     return {
         ring,
         pole,
-        bounds: { west, east, south: Math.min(...lats), north: Math.max(...lats) },
+        bounds,
         path: ringToPath(ring),
         polarPoints,
         polarPath: polarPoints && xyToPath(polarPoints),
@@ -108,11 +127,13 @@ export function outlineFromDegrees(degrees) {
 // Tracks around a pole get a polar map (projection 'polar') unless `projection` says
 // 'equirectangular'. `zoom` is how many times narrower than the whole world (360°) the
 // view is: 1 shows the whole world, 2 a hemisphere, 4 a quarter. 'auto' picks the closest of
-// those that still shows the whole track, with some margin; polar maps instead fit the track
+// AUTO_ZOOMS that still shows the whole track, with some margin: never closer than a
+// hemisphere, since closer views of small tracks can show little but ocean, while the
+// track itself still shows at a hemisphere. Polar maps instead fit the track
 // exactly (with the same margin), no closer than the quarter view. Views are centered on
 // the track. Equirectangular views never show past the poles: a view is at most 180° tall,
 // and is narrowed if that's too wide for its shape.
-export const AUTO_ZOOMS = [4, 2, 1];
+export const AUTO_ZOOMS = [2, 1];
 const MARGIN = 1.3;
 
 export function frame(outline, width, height, zoom = 'auto', projection = 'auto') {

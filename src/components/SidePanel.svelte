@@ -14,8 +14,10 @@
        class="fixed inset-y-0 left-0 z-10 w-[min(20rem,100vw)] border-r border-surface-800 bg-surface-950
               transition-transform duration-200 ease-out {expanded ? '' : '-translate-x-full'}">
 
-    <!-- Inert while collapsed, so its off-screen content can't take focus -->
-    <div class="h-full overflow-y-auto" inert={!expanded}>
+    <!-- Inert while collapsed, so its off-screen content can't take focus. Its content does
+         its own scrolling: this doesn't clip it, so parts of it can hang outside the column
+         (as StatusTab does). -->
+    <div class="h-full" inert={!expanded}>
         {@render children?.()}
     </div>
 

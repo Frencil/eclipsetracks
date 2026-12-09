@@ -10,9 +10,12 @@ EclipseTracks.org is an entirely static, client-side application: a [Svelte](htt
 
 * `index.html` - page shell (Vite's entry point)
 * `src/` - application source
-  * `App.svelte`, `components/` - the UI: a collapsible side panel beside the globe, with the selected event, its layer toggles and previous/next navigation
-  * `lib/globe.js` - owns the Cesium viewer and everything loaded into it; the UI drives it, and Cesium objects are never put in Svelte state
+  * `App.svelte`, `pages/`, `components/` - the UI: a collapsible side panel beside the globe, holding two pages, as tabs, that swipe within it: Find Eclipse Tracks (filters, with every matching track on the globe) and the most recently viewed event's page (its track map, layer toggles and previous/next navigation)
+  * `lib/globe.js` - owns the Cesium viewer and everything loaded into it: one event (with its clock), or many events' tracks at once (timeless and evenly lit); the UI drives it, and Cesium objects are never put in Svelte state
   * `lib/eclipses.svelte.js` - the event index and the selected event
+  * `lib/navigation.svelte.js` - which page the side panel shows
+  * `lib/filters.svelte.js` - the Find Eclipse Tracks filters and the events matching them, including the default date range (`defaultYearRange()`)
+  * `lib/track_czml.js` - each event's track CZML, fetched once and shared by the globe and the track maps
   * `lib/layers.svelte.js` - which of the event's layers (umbral track, umbral shadow) are shown on the globe, toggled from the panel
   * `components/track_map/` - track maps: `<TrackMap id="<iso>" width={…} height={…} />` draws a small, high-contrast map of any event's track, at any size, from any component. It loads everything it needs itself; `TrackMapGraphic.svelte` is the drawing alone, and `MapDefs.svelte` the shapes all maps share (land and event type symbols), mounted once per page on first use
   * `lib/track_map/` - the maps' data and geometry: land from [world-atlas](https://github.com/topojson/world-atlas) (Natural Earth 1:110m), each event's track outline from its track CZML, and framing with an SVG viewBox. Equirectangular, except for tracks around a pole, which get a rotated polar (azimuthal equidistant) map

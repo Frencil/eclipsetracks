@@ -1,6 +1,7 @@
 // Data for track maps (see components/track_map/): the world's land and each event's track
 // outline, each loaded once and cached.
 
+import { loadTrackCzml } from '../track_czml.js';
 import { outlineFromDegrees, polarXY, ringToPath, unwrapRing, xyToPath } from './geometry.js';
 
 // Land: Natural Earth 1:110m land (all land merged, no borders), from the world-atlas
@@ -46,11 +47,7 @@ const outlines = new Map();
 
 export function loadTrackOutline(event) {
     if (!outlines.has(event.iso)) {
-        const outline = fetch(event.umbral_track_path)
-            .then(response => {
-                if (!response.ok) { throw new Error(response.url + ': ' + response.status); }
-                return response.json();
-            })
+        const outline = loadTrackCzml(event)
             .then(czml => {
                 const packet = czml.find(p => p.id?.startsWith('track_length_fill') && p.polygon);
                 if (!packet) { throw new Error('No track outline in ' + event.umbral_track_path); }
