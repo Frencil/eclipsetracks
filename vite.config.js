@@ -44,7 +44,7 @@ function czmlData() {
         if (!file.startsWith(dir + path.sep)) { return next(); }
         fs.stat(file, (err, stat) => {
             if (err || !stat.isFile()) { return next(); }
-            res.setHeader('Content-Type', 'application/json');
+            res.setHeader('Content-Type', file.endsWith('.bin') ? 'application/octet-stream' : 'application/json');
             fs.createReadStream(file).pipe(res);
         });
     }

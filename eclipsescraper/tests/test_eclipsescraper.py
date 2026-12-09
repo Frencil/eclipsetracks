@@ -5,6 +5,8 @@ from datetime import date
 from pathlib import Path
 
 from eclipsescraper import EclipseTrack, main
+from eclipsescraper.cli import load_events_index
+from eclipsescraper.outlines import decode
 from .czml_normalize import normalize_czml
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -98,11 +100,9 @@ Universal  Northern Limit      Southern Limit       Central Line     Diam.  Sun 
         test_track.setTypeFromURL('https://eclipse.gsfc.nasa.gov/SEpath/SEpath2001/SE2015Mar20Tpath.html')
         test_track.loadFromRawHTML(read_fixture('SE2015Mar20Tpath.html'))
 
-        self.assertEqual(test_track.getCameraPosition(), [-6.422, 64.568, 10000000.0])
         self.assertEqual(test_track.json(), {'iso': '2015-03-20',
                                              'type': 'total',
-                                             'regions': ['arctic', 'europe', 'north atlantic'],
-                                             'camera_position': [-6.422, 64.568, 10000000.0]})
+                                             'regions': ['arctic', 'europe', 'north atlantic']})
         self.assertEqual(normalize_czml(json.loads(test_track.czml().dumps())),
                          normalize_czml(json.loads(self.expected_czml['20150320'])[:-1]))
 
@@ -120,14 +120,10 @@ Universal  Northern Limit      Southern Limit       Central Line     Diam.  Sun 
         self.assertEqual(normalize_czml(json.loads(test_track.czml().dumps())),
                          normalize_czml(json.loads(self.expected_czml['20170821'])[:-1]))
 
-        test_camera_position = test_track.getCameraPosition()
-        self.assertEqual(test_camera_position, [-37.658, 13.577, 10000000.0])
-
         test_json = test_track.json()
         self.assertEqual(test_json, {'iso': '2017-08-21',
                                      'type': 'unknown',
-                                     'regions': ['north america', 'north atlantic', 'north pacific'],
-                                     'camera_position': [-37.658, 13.577, 10000000.0]})
+                                     'regions': ['north america', 'north atlantic', 'north pacific']})
 
 
     # Tracks that cross 00:00 UT must keep increasing timestamps, with the event date
@@ -170,12 +166,14 @@ class CommandLineTestCase(unittest.TestCase):
             (tmp / 'events.txt').write_text('2015-03-20,%s\n' % url)
             self.assertEqual(main(['--czml-dir', str(tmp), '--cache-dir', str(tmp / 'cache'),
                                    '--elements-file', str(tmp / 'elements.json'), 'czml']), 0)
-            index = json.loads((tmp / 'events.json').read_text())
-            self.assertEqual([e['iso'] for e in index], ['2015-03-20'])
-            self.assertEqual(index[0]['type'], 'total')
-            self.assertFalse(index[0]['umbral_shadow'])
-            self.assertNotIn('bad', index[0])
+            raw = json.loads((tmp / 'events.json').read_text())
+            self.assertEqual(raw, {'regions': ['arctic', 'europe', 'north atlantic'],
+                                   'events': [['2015-03-20', 'total', [0, 1, 2]]]})
             self.assertFalse((tmp / '2015-03-20.json').exists())
+            # The century's outlines file holds the event's simplified outline
+            [(iso, points)] = decode((tmp / 'outlines' / '2000.bin').read_bytes())
+            self.assertEqual(iso, '2015-03-20')
+            self.assertTrue(10 < len(points) < 100)
             self.assertEqual(json.loads((tmp / '2015-03-20.umbral_track.czml').read_text())[0]['id'], 'document')
             self.assertFalse((tmp / '2015-03-20.umbral_shadow.json').exists())
 
@@ -193,7 +191,7 @@ class CommandLineTestCase(unittest.TestCase):
             self.assertEqual(main(['--czml-dir', str(tmp), '--cache-dir', str(tmp / 'cache'),
                                    '--elements-file', str(tmp / 'elements.json'),
                                    'czml', '--tracks-only']), 0)
-            self.assertTrue(json.loads((tmp / 'events.json').read_text())[0]['umbral_shadow'])
+            self.assertTrue(load_events_index(tmp / 'events.json')['2027-02-06']['umbral_shadow'])
             doc = json.loads((tmp / '2027-02-06.umbral_track.czml').read_text())
             self.assertEqual(doc[0]['clock']['interval'], '2027-02-06T14:03:53Z/2027-02-06T17:55:25Z')
             self.assertFalse((tmp / '2027-02-06.umbral_shadow.json').exists())
@@ -218,11 +216,14 @@ class CommandLineTestCase(unittest.TestCase):
             ]))
             self.assertEqual(main(['--czml-dir', str(tmp), '--cache-dir', str(tmp / 'cache'),
                                    '--elements-file', str(tmp / 'elements.json'), 'czml', '2015-03-20']), 0)
-            index = json.loads((tmp / 'events.json').read_text())
-            self.assertEqual([e['iso'] for e in index], ['2015-03-20', '2016-03-09'])
-            self.assertEqual(index[0]['type'], 'total')
-            self.assertTrue(index[0]['bad'])
-            self.assertEqual(index[1], {'iso': '2016-03-09', 'type': 'total', 'umbral_shadow': False})
+            raw = json.loads((tmp / 'events.json').read_text())
+            self.assertEqual([e[0] for e in raw['events']], ['2015-03-20', '2016-03-09'])
+            self.assertEqual(raw['events'][0][1], 'total')
+            self.assertEqual(raw['events'][0][3:], ['bad'])
+            self.assertEqual(raw['events'][1], ['2016-03-09', 'total', []])
+            # Read back, entries match what was written (the bad flag only lives in events.txt)
+            self.assertEqual(load_events_index(tmp / 'events.json')['2016-03-09'],
+                             {'iso': '2016-03-09', 'type': 'total', 'regions': [], 'umbral_shadow': False})
 
     # An event selected for a shadow fails without Besselian elements rather than silently
     # getting no shadow (and keeps any existing index entry)
@@ -239,7 +240,7 @@ class CommandLineTestCase(unittest.TestCase):
                                    '--elements-file', str(tmp / 'elements.json'), 'czml']), 1)
             self.assertFalse((tmp / '2015-03-20.umbral_track.czml').exists())
             self.assertEqual(json.loads((tmp / 'events.json').read_text()),
-                             [{'iso': '2015-03-20', 'type': 'total', 'umbral_shadow': True}])
+                             {'regions': [], 'events': [['2015-03-20', 'total', [], 'umbral_shadow']]})
 
     # elements and czml never touch the network: an uncached page is an error, not a download
     def test_generation_is_offline(self):

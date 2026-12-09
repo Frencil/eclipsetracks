@@ -35,9 +35,10 @@ Each event gets these files in `../czml/`, one document per component so the sit
 
 * `<iso>.umbral_track.czml`: limits and central line, plus the document clock, which also covers the whole umbral shadow.
 * `<iso>.umbral_shadow.json`: the umbral shadow as a compact "sampled polygon": sample times stored once and vertex coordinates as integer deltas, about a third the size of the equivalent CZML. The site expands it into CZML packets (with no clock) using `../src/lib/sampled_polygon.js`; `expand_sampled_polygon()` in `shadow.py` is the matching Python reference. Only for events with a modeled shadow.
-Plus one file for all events:
+Plus files for all events:
 
-* `events.json`: the site's event list, one event per line in `events.txt` order: type, regions, camera position, `"umbral_shadow": true/false` (whether to load the shadow), and `"bad": true` for events flagged bad (the site hides them). Each `czml` run updates the entries of the events it generates and keeps the others, so generating a single event leaves the index complete; events removed from `events.txt` are dropped and `bad` flags always come from `events.txt`.
+* `events.json`: the site's event list, kept lean since it grows with every event (and the site loads it first): `{"regions": [...], "events": [[iso, type, [region index, ...], flag, ...], ...]}`, one event per line in `events.txt` order. Regions are named once and referred to by index; flags are `"umbral_shadow"` (load the shadow) and `"bad"` (the site hides the event). Each `czml` run updates the entries of the events it generates and keeps the others, so generating a single event leaves the index complete; events removed from `events.txt` are dropped and `bad` flags always come from `events.txt`.
+* `outlines/<century>.bin` (e.g. `outlines/1900.bin` for 1900-1999): every event's track outline, simplified to within 0.05° of the full one and packed with the rest of its century's in a compact binary format (see `src/eclipsescraper/outlines.py`), for the site's views of many tracks at once and its track maps: about 150 bytes a track. Each `czml` run rewrites them all from every event's `<iso>.umbral_track.czml`.
 
 See `poetry run eclipsescraper --help` for all options.
 

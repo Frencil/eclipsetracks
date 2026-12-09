@@ -1,6 +1,6 @@
-// Each event's umbral track CZML (its limits, central line, outline and clock), fetched once
-// and shared: the globe draws it and track maps take their outlines from it. Treat the
-// result as read-only.
+// Each event's umbral track CZML (its limits, central line, outline and clock), fetched once,
+// for the globe's event view. (Views of many tracks, and track maps, use the low-fidelity
+// outlines instead: see outlines.js.) Treat the result as read-only.
 const tracks = new Map();
 
 export function loadTrackCzml(event) {

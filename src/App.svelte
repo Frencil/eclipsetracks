@@ -38,17 +38,6 @@
         };
     });
 
-    // The globe follows the filters 400ms after they last changed, so a burst of changes
-    // (typing a year, dragging a handle, checking several boxes) draws its tracks once. The
-    // panel follows them at once.
-    const FILTER_DEBOUNCE = 400;
-    let appliedMatching = $state.raw(filters.matching);
-    $effect(() => {
-        const matching = filters.matching;
-        const timer = setTimeout(() => (appliedMatching = matching), FILTER_DEBOUNCE);
-        return () => clearTimeout(timer);
-    });
-
     // Whether the globe is still loading or drawing Find Eclipse Tracks' tracks
     let renderingTracks = $state(false);
 
@@ -61,7 +50,9 @@
     let narrowScreen = $state(narrowQuery.matches);
 
     // What the globe shows follows the page. On Find Eclipse Tracks: every matching event's
-    // track, kept in step with the filters (debounced, above); clicking one opens its event.
+    // track, kept in step with the filters (the globe applies changes once a frame, however
+    // many come in between, so there's no need to debounce them); clicking one opens its
+    // event.
     //
     // On an event's page: that event. Whenever it changes, it's also recorded in the URL and
     // logged in Piwik. The first event keeps any camera/clock hash the page was opened with
@@ -70,7 +61,7 @@
     let firstEvent = true;
     $effect(() => {
         if (navigation.page === 'find') {
-            const events = appliedMatching;
+            const events = filters.matching;
             untrack(() => showTracks(events, {
                 onSelect: openEvent,
                 onHover: iso => (hoveredIso = iso),

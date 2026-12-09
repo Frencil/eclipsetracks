@@ -79,14 +79,14 @@ function polarPole(enclosed, { south, north }) {
     return 0;
 }
 
-// A track's outline, from the CZML cartographicDegrees of its outline polygon
-// ([lon, lat, height, lon, lat, height, ...]; the north limit, then the south limit back):
+// A track's outline, from its outline's degrees ([lon, lat, lon, lat, ...]: the north
+// limit, then the south limit back, as lib/outlines.js loads them):
 // a ring of [lon, lat] points whose longitudes are unwrapped (continuous across the
 // antimeridian, so possibly outside ±180), its path, bounds and the pole its map is centered
 // on, if any (see polarPole()), and for those tracks their polar map points and path.
 export function outlineFromDegrees(degrees) {
     const points = [];
-    for (let i = 0; i < degrees.length; i += 3) {
+    for (let i = 0; i < degrees.length; i += 2) {
         points.push([degrees[i], degrees[i + 1]]);
     }
     const { ring, pole: enclosed } = unwrapRing(points);

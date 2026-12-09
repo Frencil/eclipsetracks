@@ -1,7 +1,7 @@
 // Data for track maps (see components/track_map/): the world's land and each event's track
 // outline, each loaded once and cached.
 
-import { loadTrackCzml } from '../track_czml.js';
+import { loadOutline } from '../outlines.js';
 import { outlineFromDegrees, polarXY, ringToPath, unwrapRing, xyToPath } from './geometry.js';
 
 // Land: Natural Earth 1:110m land (all land merged, no borders), from the world-atlas
@@ -41,18 +41,13 @@ function polygonsOf(geometry) {
     return geometry.type === 'MultiPolygon' ? geometry.coordinates : [geometry.coordinates];
 }
 
-// Track outlines by event: from the umbral track's outline polygon (`track_length_fill_<iso>`
-// in its CZML, the same file the globe loads), as outlineFromDegrees() builds them
+// Track outlines by event: from its low-fidelity outline (lib/outlines.js, the same the
+// globe draws many tracks from), as outlineFromDegrees() builds them
 const outlines = new Map();
 
 export function loadTrackOutline(event) {
     if (!outlines.has(event.iso)) {
-        const outline = loadTrackCzml(event)
-            .then(czml => {
-                const packet = czml.find(p => p.id?.startsWith('track_length_fill') && p.polygon);
-                if (!packet) { throw new Error('No track outline in ' + event.umbral_track_path); }
-                return outlineFromDegrees(packet.polygon.positions.cartographicDegrees);
-            });
+        const outline = loadOutline(event).then(outlineFromDegrees);
         outline.catch(() => outlines.delete(event.iso)); // let a failed load be retried
         outlines.set(event.iso, outline);
     }

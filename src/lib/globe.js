@@ -1,6 +1,7 @@
 // The Cesium side of the app: owns the viewer and everything loaded into it. Svelte drives
 // it through the exported functions; no Cesium object should ever be put in Svelte state.
 
+import { ManyTracks } from './many_tracks.js';
 import { expandSampledPolygon } from './sampled_polygon.js';
 import { loadTrackCzml } from './track_czml.js';
 import { viewerToHash, hashToViewer } from './url_state.js';
@@ -28,24 +29,17 @@ function applyTerrain() {
     if (viewer.terrainProvider !== terrain) { viewer.terrainProvider = terrain; }
 }
 
-// In 'tracks' mode: one data source holding every track shown, and the tracks in it, by iso
-// (each the ids of its entities, empty while it loads). Each track is only its outline
-// polygon's semi-transparent fill, drawn on the (flat) surface rather than clamped to it,
-// plus an outline shown while it's highlighted. The track under the mouse is highlighted
-// (more opaque, and outlined) and reported to onHoverTrack (its event's iso, or null when the
-// mouse leaves it), and clicking a track calls onSelectTrack with its event's iso.
-// onBusyTracks hears whether tracks are still being loaded or drawn (see updateBusy()).
-const TRACK_FILL = 'track_length_fill_';
-const TRACK_OUTLINE = 'track_outline_';
-let tracksDataSource = null;
-const shownTracks = new Map();
+// In 'tracks' mode: the tracks shown (see many_tracks.js), kept (hidden) while an event is
+// shown, so coming back to them costs nothing. The track under the mouse is highlighted and
+// reported to onHoverTrack (its event's iso, or null when the mouse leaves it), and clicking
+// a track calls onSelectTrack with its event's iso. onBusyTracks hears whether tracks are
+// still being loaded or built (see updateBusy()).
+let manyTracks = null;
 let onSelectTrack = null;
 let onHoverTrack = null;
 let onBusyTracks = null;
 let hoveredIso = null;
-const pendingLoads = new Set(); // showTracks() loads still fetching or processing
 let busy = false;
-let entitiesReady = true; // whether all entities' geometry was built, as of the last frame
 let trackInput = null; // our mouse handler
 let defaultClick = null; // the viewer's own click action (selecting entities), while replaced
 
@@ -97,8 +91,8 @@ export function createGlobe(container) {
     // updates can replace the viewer)
     mode = 'event';
     currentEvent = null;
-    tracksDataSource = null;
-    shownTracks.clear();
+    manyTracks = new ManyTracks(viewer.scene, themeColor('--color-warning-500'));
+    manyTracks.visible = false;
 
     // Turn on day/night lighting
     viewer.scene.globe.enableLighting = true;
@@ -106,13 +100,7 @@ export function createGlobe(container) {
     // Update the hash on any complete move of the camera
     viewer.camera.moveEnd.addEventListener(onMoveEnd);
 
-    // The data source display's own `ready` stays true once it's first ready; what each
-    // frame's update returns says whether everything is built now
     busy = false;
-    entitiesReady = true;
-    const display = viewer.dataSourceDisplay;
-    const updateDisplay = display.update.bind(display);
-    display.update = time => (entitiesReady = updateDisplay(time));
     viewer.scene.postRender.addEventListener(updateBusy);
 
     trackInput = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
@@ -123,6 +111,8 @@ export function createGlobe(container) {
         trackInput.destroy();
         trackInput = null;
         hoveredIso = null;
+        manyTracks.destroy();
+        manyTracks = null;
         viewer.destroy();
         viewer = null;
     };
@@ -142,15 +132,13 @@ function onMoveEnd() {
 }
 
 // Unload everything shown, for showEvent() or showTracks() to load something new
+// (Tracks mode's tracks are only hidden, by setMode())
 function clear() {
     setHovered(null);
     viewer.camera.cancelFlight();
     viewer.dataSources.removeAll(true);
     currentEvent = null;
     for (const layer of Object.values(layers)) { layer.dataSource = null; }
-    tracksDataSource = null;
-    shownTracks.clear();
-    pendingLoads.clear();
 }
 
 function setMode(next) {
@@ -158,6 +146,7 @@ function setMode(next) {
     mode = next;
     const timeless = mode === 'tracks';
     viewer.scene.globe.enableLighting = !timeless;
+    manyTracks.visible = timeless;
     applyTerrain();
     for (const widget of [viewer.animation, viewer.timeline]) {
         widget.container.style.visibility = timeless ? 'hidden' : 'visible';
@@ -194,7 +183,7 @@ export function showEvent(event) {
     // (see sampled_polygon.js) loaded independently, so the track can appear first on
     // slow connections.
     const trackDataSource = new Cesium.CzmlDataSource();
-    loadTrackCzml(event).then(czml => trackDataSource.load(czml)).then(() => {
+    loadTrackCzml(event).then(czml => trackDataSource.load(czml).then(() => czml)).then(czml => {
         // Ignore loads that finish after the user has moved on to another event
         if (currentEvent !== event) { return; }
         let shouldFlyTo = true;
@@ -204,13 +193,7 @@ export function showEvent(event) {
             if (urlLoadHashSucceeded) { shouldFlyTo = false; }
         }
         if (shouldFlyTo) {
-            viewer.camera.flyTo({
-                destination: Cesium.Cartesian3.fromDegrees(
-                    event.camera_position[0],
-                    event.camera_position[1],
-                    event.camera_position[2]
-                ),
-            });
+            viewer.camera.flyTo({ destination: cameraPosition(czml) });
             // Start the clock when flying to a new event
             viewer.clock.shouldAnimate = true;
         }
@@ -238,12 +221,19 @@ export function showEvent(event) {
     viewer.clockTrackedDataSource = trackDataSource;
 }
 
+// Where to fly to for an event: 10,000 km above the middle of its central line (from its
+// umbral track CZML)
+function cameraPosition(czml) {
+    const packet = czml.find(p => p.id?.startsWith('track_central_line_'));
+    const degrees = packet.polyline.positions.cartographicDegrees;
+    const points = degrees.length / 3;
+    const middle = Math.min(Math.round(points / 2), points - 1) * 3;
+    return Cesium.Cartesian3.fromDegrees(degrees[middle], degrees[middle + 1], 10000000.0);
+}
+
 // Show the tracks of all the given events at once, in place of anything else shown (in
-// 'tracks' mode). Called again with a new list, it only adds and removes the difference.
-//
-// Tracks not yet shown are added together, once all their data has loaded: each change to
-// the tracks shown rebuilds the geometry all of them share, so adding them one at a time,
-// as each arrives, would rebuild it (and throw away any rebuild in progress) once a track.
+// 'tracks' mode). Called again with a new list, only what's shown changes: tracks are built
+// a century at a time, the first time any of them is wanted, and kept (see many_tracks.js).
 export function showTracks(events, { onSelect = null, onHover = null, onBusy = null } = {}) {
     if (!viewer) { return; }
     onSelectTrack = onSelect;
@@ -252,78 +242,15 @@ export function showTracks(events, { onSelect = null, onHover = null, onBusy = n
     if (mode !== 'tracks') {
         clear();
         setMode('tracks');
-        tracksDataSource = new Cesium.CzmlDataSource('tracks');
-        viewer.dataSources.add(tracksDataSource);
     }
-    const source = tracksDataSource;
-    const wanted = new Set(events.map(event => event.iso));
-
-    source.entities.suspendEvents();
-    for (const [iso, ids] of shownTracks) {
-        if (wanted.has(iso)) { continue; }
-        if (iso === hoveredIso) { setHovered(null); }
-        ids?.forEach(id => source.entities.removeById(id));
-        // (a load still in progress sees it's no longer wanted)
-        shownTracks.delete(iso);
-    }
-    source.entities.resumeEvents();
-
-    // Each load is its own entry, so a load for a track removed meanwhile (and maybe wanted
-    // again, by a newer load) knows it's stale
-    const loads = [];
-    for (const event of events) {
-        if (shownTracks.has(event.iso)) { continue; }
-        const entry = [];
-        shownTracks.set(event.iso, entry);
-        loads.push({ event, entry, czml: loadTrackCzml(event) });
-    }
-    if (!loads.length) { return; }
-    const current = ({ event, entry }) => source === tracksDataSource && shownTracks.get(event.iso) === entry;
-
-    const pending = (async () => {
-        const fills = [];
-        for (const load of loads) {
-            try {
-                const packet = (await load.czml).find(packet => packet.id.startsWith(TRACK_FILL));
-                if (!packet) { throw new Error('no track outline'); }
-                const id = TRACK_FILL + load.event.iso;
-                fills.push({ ...load, packet: { ...packet, id, polygon: { ...packet.polygon, height: 0 } } });
-            } catch (err) {
-                console.warn('Unable to load umbral track for ' + load.event.iso + ': ' + err);
-            }
-        }
-        const wanted = fills.filter(current);
-        if (!wanted.length) { return; }
-
-        // A document packet of our own: each event's holds its clock, which has no place
-        // here. Processing is asynchronous: the entities exist once it resolves.
-        await source.process([{ id: 'document', version: '1.0' }, ...wanted.map(fill => fill.packet)]);
-        source.entities.suspendEvents();
-        for (const fill of wanted) {
-            const entity = source.entities.getById(fill.packet.id);
-            if (!current(fill)) {
-                // Removed meanwhile: take it away, unless a newer load wants it again (that
-                // load's processing reuses this entity)
-                if (source === tracksDataSource && !shownTracks.has(fill.event.iso)) { source.entities.remove(entity); }
-                continue;
-            }
-            const outline = addHighlight(source, entity, fill.event.iso);
-            fill.entry.push(entity.id, outline.id);
-        }
-        source.entities.resumeEvents();
-    })().catch(err => {
-        console.warn('Unable to show tracks: ' + err);
-    }).finally(() => {
-        pendingLoads.delete(pending);
-    });
-    pendingLoads.add(pending);
+    if (hoveredIso && !events.some(event => event.iso === hoveredIso)) { setHovered(null); }
+    manyTracks.show(events);
 }
 
-// Whether tracks are still being loaded or drawn: any load still fetching or processing, or
-// geometry Cesium is still building (on its workers) for tracks added. Checked after each
-// frame; onBusyTracks hears of changes.
+// Whether tracks are still being loaded or built. Checked after each frame; onBusyTracks
+// hears of changes.
 function updateBusy() {
-    const now = mode === 'tracks' && (pendingLoads.size > 0 || !entitiesReady);
+    const now = mode === 'tracks' && manyTracks.busy;
     if (now === busy) { return; }
     busy = now;
     onBusyTracks?.(busy);
@@ -331,13 +258,8 @@ function updateBusy() {
 
 // The iso of the track at a point on the screen, if any
 function trackAt(position) {
-    if (mode !== 'tracks' || !tracksDataSource || !position) { return null; }
-    const entity = viewer.scene.pick(position)?.id;
-    if (!(entity instanceof Cesium.Entity) || !tracksDataSource.entities.contains(entity)) { return null; }
-    for (const prefix of [TRACK_FILL, TRACK_OUTLINE]) {
-        if (entity.id.startsWith(prefix)) { return entity.id.slice(prefix.length); }
-    }
-    return null;
+    if (mode !== 'tracks' || !position) { return null; }
+    return manyTracks.pick(position);
 }
 
 // Picking renders the scene, so mouse moves are picked at most once per frame
@@ -365,38 +287,11 @@ function onTrackClick({ position }) {
     if (iso && onSelectTrack) { onSelectTrack(iso); }
 }
 
-// Highlighting a track makes its fill more opaque and shows an outline around it (a polyline
-// of its own: polygon outlines are always 1px in WebGL). Both are built when the track is
-// loaded, with their color and visibility as callbacks: Cesium then updates them in place
-// each frame. Setting a new material or show value on an entity would instead rebuild the
-// whole batch of geometry it shares with every other track, which takes a moment.
-const HOVER_FILL = Cesium.Color.BLACK.withAlpha(0.7);
-let outlineColor = null;
-
-function addHighlight(source, fill, iso) {
-    const color = fill.polygon.material.color.getValue(Cesium.JulianDate.now());
-    fill.polygon.material = new Cesium.ColorMaterialProperty(
-        new Cesium.CallbackProperty(() => (hoveredIso === iso ? HOVER_FILL : color), false)
-    );
-
-    outlineColor ??= themeColor('--color-warning-500');
-    const positions = fill.polygon.hierarchy.getValue(Cesium.JulianDate.now()).positions;
-    return source.entities.add({
-        id: TRACK_OUTLINE + iso,
-        polyline: {
-            positions: [...positions, positions[0]],
-            width: 2,
-            arcType: Cesium.ArcType.GEODESIC,
-            material: outlineColor,
-            show: new Cesium.CallbackProperty(() => hoveredIso === iso, false),
-        },
-    });
-}
-
 // Highlight a track by iso (null for none)
 function setHovered(iso) {
     if (iso === hoveredIso) { return; }
     hoveredIso = iso;
+    manyTracks.highlight(iso);
     viewer.canvas.style.cursor = iso ? 'pointer' : '';
     onHoverTrack?.(iso);
 }

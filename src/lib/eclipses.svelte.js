@@ -55,25 +55,26 @@ class Eclipses {
     async load() {
         const response = await fetch('czml/events.json?r=' + __CACHE_KEY__);
         if (!response.ok) { throw new Error('Unable to load events.json: ' + response.status); }
+        // { regions: [name, ...], events: [[iso, type, [region index, ...], ...flags], ...] }
+        // (see eclipsescraper's cli.py)
         const index = await response.json();
 
         const isos = [];
         const events = {};
-        for (const json of index) {
+        for (const [iso, type, regionIndexes, ...flags] of index.events) {
             // Some events are known bad (they freeze Cesium) so let's skip those
-            if (json.bad) { continue; }
-            const iso = json.iso;
+            if (flags.includes('bad')) { continue; }
+            const regions = regionIndexes.map(i => index.regions[i]);
             const date = new Date(iso);
             events[iso] = Object.freeze({
                 iso,
                 date,
                 date_string: formatDate(date),
                 year: date.getUTCFullYear(),
-                type: json.type,
-                regions: json.regions,
-                region_string: formatRegionString(json.regions),
-                camera_position: json.camera_position,
-                has_umbral_shadow: json.umbral_shadow === true,
+                type,
+                regions,
+                region_string: formatRegionString(regions),
+                has_umbral_shadow: flags.includes('umbral_shadow'),
                 umbral_track_path: 'czml/' + iso + '.umbral_track.czml?r=' + __CACHE_KEY__,
                 umbral_shadow_path: 'czml/' + iso + '.umbral_shadow.json?r=' + __CACHE_KEY__,
             });
