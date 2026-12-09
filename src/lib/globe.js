@@ -97,6 +97,10 @@ export function createGlobe(container) {
     resumeAnimating = false;
     globeFade = new GlobeFade(viewer);
     manyTracks = new ManyTracks(viewer.scene, themeColor('--color-warning-500'));
+    trackLineColors = {
+        central: themeColor('--color-warning-500'),
+        limit: themeColor('--color-error-500'),
+    };
     manyTracks.visible = false;
 
     // Turn on day/night lighting
@@ -136,11 +140,23 @@ function onMoveEnd() {
         hasDeferredMoveEndFromUrlHashLoad = true;
         return;
     }
-    window.history.pushState(
+    recordView(window.history.pushState);
+}
+
+// Record the event shown, with the camera and clock (the hash), in the URL: in a new history
+// entry (pushState) or in place of the current one (replaceState)
+function recordView(method) {
+    method.call(
+        window.history,
         currentEvent.iso,
         'EclipseTracks.org | ' + currentEvent.date_string + ' ' + currentEvent.type + ' Solar Eclipse',
-        '?show=' + currentEvent.iso + '#' + viewerToHash(viewer)
+        '?show=' + currentEvent.iso + viewHash()
     );
+}
+
+// The URL hash for the event shown (its camera and clock), or '' if none is
+export function viewHash() {
+    return viewer && currentEvent ? '#' + viewerToHash(viewer) : '';
 }
 
 // Unload the event shown, for showEvent() to load another. Neither mode unloads the other's
@@ -250,15 +266,16 @@ function cancelFade() {
 // Show the given event (see eclipses.svelte.js for its shape), in 'event' mode. A new event
 // replaces the one loaded: its layers load, its clock starts, and, with flyTo, the camera
 // flies to it; otherwise the camera stays where it is (as when it was picked from the tracks
-// on the globe).
+// on the globe), and the URL gets its hash once it's loaded. Returns whether the event was
+// the one already loaded (shown again as it was).
 export function showEvent(event, { flyTo = true } = {}) {
-    if (!viewer) { return; }
+    if (!viewer) { return false; }
     looked = true;
     setHovered(null);
     // Back to the event already loaded: just show it again, with the camera where it is
     if (event === currentEvent) {
         setMode('event');
-        return;
+        return true;
     }
     clearEvent();
     setMode('event');
@@ -273,7 +290,18 @@ export function showEvent(event, { flyTo = true } = {}) {
         // Ignore loads that finish after the user has moved on to another event
         if (currentEvent !== event) { return; }
         for (const entity of trackDataSource.entities.values) {
-            if (entity.polyline) { entity.polyline.width = TRACK_LINE_WIDTH; }
+            if (!entity.polyline) { continue; }
+            entity.polyline.width = TRACK_LINE_WIDTH;
+            const central = entity.id.startsWith('track_central_line_');
+            entity.polyline.material = new Cesium.ColorMaterialProperty(
+                central ? trackLineColors.central : trackLineColors.limit
+            );
+        }
+        // Loaded after leaving for the tracks: leave the camera (and any URL hash) alone,
+        // and start the clock when the event is shown again
+        if (mode !== 'event') {
+            resumeAnimating = true;
+            return;
         }
         if (!hasTriedToLoadUrlHash) {
             hasTriedToLoadUrlHash = true;
@@ -281,8 +309,14 @@ export function showEvent(event, { flyTo = true } = {}) {
             // The hash sets the camera and clock
             if (urlLoadHashSucceeded) { return; }
         }
-        if (flyTo) { viewer.camera.flyTo({ destination: cameraPosition(czml) }); }
         viewer.clock.shouldAnimate = true;
+        if (flyTo) {
+            // The hash is recorded when the flight ends (onMoveEnd())
+            viewer.camera.flyTo({ destination: cameraPosition(czml) });
+        } else {
+            // The camera doesn't move, so record the hash now, in the entry made for the event
+            recordView(window.history.replaceState);
+        }
     }).catch(err => {
         console.error('Unable to load umbral track for ' + event.iso + ': ' + err);
     });
@@ -307,9 +341,10 @@ export function showEvent(event, { flyTo = true } = {}) {
     viewer.clockTrackedDataSource = trackDataSource;
 }
 
-// The width of an event's track lines (its limits and central line), in pixels, in place of
-// the CZML's
+// The width of an event's track lines (its limits and central line), in pixels, and their
+// theme colours (set by createGlobe()), in place of the CZML's
 const TRACK_LINE_WIDTH = 3;
+let trackLineColors = null;
 
 // Where to fly to for an event: 10,000 km above the middle of its central line (from its
 // umbral track CZML)

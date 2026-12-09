@@ -5,7 +5,7 @@
     import { onMount, untrack } from 'svelte';
     import { cubicOut } from 'svelte/easing';
     import { fly } from 'svelte/transition';
-    import { createGlobe, setLayerVisible, showEvent, showTracks } from './lib/globe.js';
+    import { createGlobe, setLayerVisible, showEvent, showTracks, viewHash } from './lib/globe.js';
     import { LAYERS, layerVisibility } from './lib/layers.svelte.js';
     import { eclipses, ucwords } from './lib/eclipses.svelte.js';
     import { filters } from './lib/filters.svelte.js';
@@ -61,8 +61,9 @@
     // on its page (Previous/Next), but not when it was picked from the tracks on the globe,
     // or is the one already shown. Whenever it changes, it's also recorded in the URL and
     // logged in Piwik. The first event keeps any camera/clock hash the page was opened with
-    // (the globe applies it); later ones drop the previous event's, and the globe writes a
-    // new one once it has flown to the event.
+    // (the globe applies it). The one already shown keeps its view's. New ones drop the
+    // previous event's, and the globe writes theirs once they've loaded (and the camera has
+    // flown to them, if it does).
     let firstEvent = true;
     let lastPage = navigation.page;
     $effect(() => {
@@ -80,11 +81,11 @@
         const event = eclipses.selected;
         if (!event) { return; }
         untrack(() => {
-            showEvent(event, { flyTo: fromPage !== 'find' });
+            const reshown = showEvent(event, { flyTo: fromPage !== 'find' });
             window.history.pushState(
                 event.iso,
                 'EclipseTracks.org | ' + event.date_string + ' ' + ucwords(event.type) + ' Solar Eclipse',
-                '?show=' + event.iso + (firstEvent ? document.location.hash : '')
+                '?show=' + event.iso + (firstEvent ? document.location.hash : reshown ? viewHash() : '')
             );
             firstEvent = false;
             window._paq?.push(['trackPageView', '[Eclipse ISO] ' + event.iso]);
