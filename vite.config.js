@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+import tailwindcss from '@tailwindcss/vite';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -43,7 +44,7 @@ function czmlData() {
         if (!file.startsWith(dir + path.sep)) { return next(); }
         fs.stat(file, (err, stat) => {
             if (err || !stat.isFile()) { return next(); }
-            res.setHeader('Content-Type', 'application/json');
+            res.setHeader('Content-Type', file.endsWith('.bin') ? 'application/octet-stream' : 'application/json');
             fs.createReadStream(file).pipe(res);
         });
     }
@@ -51,6 +52,22 @@ function czmlData() {
         name: 'eclipsetracks:czml-data',
         configureServer(server) { server.middlewares.use('/czml', serve); },
         configurePreviewServer(server) { server.middlewares.use('/czml', serve); },
+    };
+}
+
+// In development, editing a module under src/lib/ reloads the whole page. Those modules hold
+// page-wide state (the Cesium viewer, the event index and selection, caches), and hot-swapping
+// one would leave the page with two copies: the components still using the old one and
+// anything reloaded using the new. Svelte components still update in place.
+function reloadOnLibChange() {
+    const lib = path.resolve('src/lib') + path.sep;
+    return {
+        name: 'eclipsetracks:reload-on-lib-change',
+        hotUpdate({ file }) {
+            if (this.environment.name !== 'client' || !file.startsWith(lib)) { return; }
+            this.environment.hot.send({ type: 'full-reload' });
+            return [];
+        },
     };
 }
 
@@ -67,7 +84,7 @@ export default defineConfig({
     // Relative URLs, so a build works wherever it's served: the site root in production,
     // or a sub-path such as http://localhost/eclipsetracks/dist/ for local testing
     base: './',
-    plugins: [svelte(), cesiumCdn(), czmlData()],
+    plugins: [tailwindcss(), svelte(), cesiumCdn(), czmlData(), reloadOnLibChange()],
     define: {
         __CACHE_KEY__: JSON.stringify(cacheKeyNow()),
     },

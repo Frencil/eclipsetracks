@@ -253,12 +253,6 @@ class EclipseTrack:
         midnight = datetime.datetime.combine(self.date, datetime.time(0, 0), tzinfo=datetime.timezone.utc)
         return [midnight + datetime.timedelta(days=d, minutes=m) for d, m in zip(day, minutes)]
 
-    # Generate a point 10km above the center of the track for positioning a camera
-    def getCameraPosition(self):
-        index = int(round(len(self.position['central'])/2))
-        position = self.position['central'][index]
-        return [position[0], position[1], 10000000.0]
-
     # Examine the track to determine what large-scale "regions" the track covers
     def getRegions(self):
         # Each region is defined as bounding limits of south, north, west, east (in that order)
@@ -304,7 +298,6 @@ class EclipseTrack:
     def json(self):
         obj = {'iso':  self.date.isoformat(),
                'type': self.type,
-               'camera_position': self.getCameraPosition(),
                'regions': self.getRegions(),
                }
         return obj

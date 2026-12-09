@@ -4,15 +4,23 @@
 
 import { isoFromUrl } from './url_state.js';
 
-const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
-                'August', 'September', 'October', 'November', 'December'];
-
-export function formatDate(date) {
-    return MONTHS[date.getUTCMonth()] + ' ' + date.getUTCDate() + ', ' + date.getUTCFullYear();
-}
-
 export function ucwords(str) {
     return str.toLowerCase().replace(/\b[a-z]/g, letter => letter.toUpperCase());
+}
+
+// Dates as shown everywhere in the UI: "Apr 3, 1999". Event dates are UTC (an ISO date
+// alone parses as UTC midnight), so they're formatted in UTC too.
+const dateFormat = new Intl.DateTimeFormat('en-US', {
+    month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC',
+});
+
+export function formatDate(date) {
+    return dateFormat.format(date);
+}
+
+// An event's title, as its page and its track's tooltip show it: "Apr 8, 2024 · Total"
+export function eventTitle(event) {
+    return event.date_string + ' · ' + ucwords(event.type);
 }
 
 export function formatRegionString(regions) {
@@ -30,39 +38,43 @@ export function formatRegionString(regions) {
     return regionString;
 }
 
-// First year of the decade an iso falls in
-export function decadeOf(iso) {
-    return parseInt(iso.substr(0, 3)) * 10;
-}
-
 class Eclipses {
     // isos in index order, and events keyed by iso
     isos = $state.raw([]);
     events = $state.raw({});
-    // The iso the page opened on (from the URL or the next upcoming event)
-    initialIso = $state.raw(null);
     selectedIso = $state(null);
+    // Every region events are classified by, and the first and last years with events
+    regions = $derived([...new Set(Object.values(this.events).flatMap(e => e.regions))].sort());
+    firstYear = $derived(this.isos.length ? this.events[this.isos[0]].year : null);
+    lastYear = $derived(this.isos.length ? this.events[this.isos[this.isos.length - 1]].year : null);
     selected = $derived(this.selectedIso ? this.events[this.selectedIso] : null);
+    // The events before and after the selected one, in index (date) order, if any
+    previous = $derived(this.#neighbor(-1));
+    next = $derived(this.#neighbor(1));
 
     async load() {
         const response = await fetch('czml/events.json?r=' + __CACHE_KEY__);
         if (!response.ok) { throw new Error('Unable to load events.json: ' + response.status); }
+        // { regions: [name, ...], events: [[iso, type, [region index, ...], ...flags], ...] }
+        // (see eclipsescraper's cli.py)
         const index = await response.json();
 
         const isos = [];
         const events = {};
-        for (const json of index) {
+        for (const [iso, type, regionIndexes, ...flags] of index.events) {
             // Some events are known bad (they freeze Cesium) so let's skip those
-            if (json.bad) { continue; }
-            const iso = json.iso;
+            if (flags.includes('bad')) { continue; }
+            const regions = regionIndexes.map(i => index.regions[i]);
+            const date = new Date(iso);
             events[iso] = Object.freeze({
                 iso,
-                date: new Date(iso),
-                type: json.type,
-                regions: json.regions,
-                region_string: formatRegionString(json.regions),
-                camera_position: json.camera_position,
-                has_umbral_shadow: json.umbral_shadow === true,
+                date,
+                date_string: formatDate(date),
+                year: date.getUTCFullYear(),
+                type,
+                regions,
+                region_string: formatRegionString(regions),
+                has_umbral_shadow: flags.includes('umbral_shadow'),
                 umbral_track_path: 'czml/' + iso + '.umbral_track.czml?r=' + __CACHE_KEY__,
                 umbral_shadow_path: 'czml/' + iso + '.umbral_shadow.json?r=' + __CACHE_KEY__,
             });
@@ -72,14 +84,17 @@ class Eclipses {
         this.events = events;
 
         // Determine the event to show first (from URL or the next occurring event)
-        const target = isoFromUrl(iso => iso in events) || this.nearestFutureIso();
-        this.initialIso = target;
-        this.selectedIso = target;
+        this.selectedIso = isoFromUrl(iso => iso in events) || this.nearestFutureIso();
     }
 
     nearestFutureIso() {
         const today = new Date().toISOString().substr(0, 10);
         return this.isos.find(iso => iso > today) || this.isos[this.isos.length - 1];
+    }
+
+    #neighbor(step) {
+        const i = this.isos.indexOf(this.selectedIso);
+        return i < 0 ? null : (this.events[this.isos[i + step]] ?? null);
     }
 
     select(iso) {

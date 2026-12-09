@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .besselian import BesselianElements, beselm_url, parse_beselm_html
 from .common import DEFAULT_CACHE_DIR, DEFAULT_CZML_DIR, DEFAULT_ELEMENTS_FILE, download, read_cached, read_events
+from .outlines import write_outlines
 from .shadow import shadow_window, umbral_shadow_compact
 from .track import EclipseTrack
 
@@ -35,15 +36,33 @@ def umbral_shadow_path(czml_dir, iso):
     return czml_dir / (iso + ".umbral_shadow.json")
 
 
-# One index of every event for the site's navigation (and which components each has), so
-# the site makes one request rather than one per event
+# One index of every event for the site's navigation and filtering (and which components
+# each has), so the site makes one request rather than one per event. Kept lean, since it
+# grows with every event and the site loads it first:
+#
+#     {"regions": [<region name>, ...],
+#      "events": [[<iso>, <type>, [<region index>, ...], <flag>, ...], ...]}
+#
+# Regions are named once and referred to by index. Flags are "umbral_shadow" (the event has
+# a shadow file to load) and "bad" (the site hides the event).
 def events_index_path(czml_dir):
     return czml_dir / "events.json"
 
 
 def load_events_index(path):
-    """Existing index entries by iso (empty if there's no index yet)."""
-    return {e["iso"]: e for e in json.loads(path.read_text())} if path.exists() else {}
+    """Existing index entries by iso, as {iso, type, regions, umbral_shadow} (empty
+    if there's no index yet). Reads the earlier format too: a list of such entries."""
+    if not path.exists():
+        return {}
+    index = json.loads(path.read_text())
+    if isinstance(index, list):
+        return {e["iso"]: e for e in index}
+    entries = {}
+    for iso, type_, regions, *flags in index["events"]:
+        # (the bad flag isn't kept: it always comes from events.txt)
+        entries[iso] = {"iso": iso, "type": type_, "regions": [index["regions"][r] for r in regions],
+                        "umbral_shadow": "umbral_shadow" in flags}
+    return entries
 
 
 def write_events_index(path, all_events, entries):
@@ -53,17 +72,19 @@ def write_events_index(path, all_events, entries):
     events.txt. Returns (number written, isos in events.txt with no entry yet, i.e. never
     generated).
     """
-    rows, missing = [], []
+    listed, missing = [], []
     for iso, _url, flags in all_events:
         if iso not in entries:
             missing.append(iso)
             continue
-        entry = {k: v for k, v in entries[iso].items() if k != "bad"}
-        if "bad" in flags:
-            entry["bad"] = True
-        rows.append(json.dumps(entry))
+        listed.append((entries[iso], "bad" in flags))
+    regions = sorted({region for entry, _bad in listed for region in entry.get("regions", [])})
+    rows = []
+    for entry, bad in listed:
+        flags = (["umbral_shadow"] if entry.get("umbral_shadow") else []) + (["bad"] if bad else [])
+        rows.append(json.dumps([entry["iso"], entry["type"], [regions.index(r) for r in entry.get("regions", [])], *flags]))
     # One event per line keeps diffs readable
-    path.write_text("[\n" + ",\n".join(rows) + "\n]\n")
+    path.write_text('{"regions": ' + json.dumps(regions) + ',\n"events": [\n' + ",\n".join(rows) + "\n]}\n")
     return len(rows), missing
 
 
@@ -156,8 +177,12 @@ def cmd_czml(args, events):
         print("Wrote " + ", ".join([track_file.name] + written))
 
     errors = _each(events, generate)
-    count, missing = write_events_index(index_file, list(read_events(args.czml_dir / "events.txt")), index)
+    all_events = list(read_events(args.czml_dir / "events.txt"))
+    count, missing = write_events_index(index_file, all_events, index)
     print("Wrote %s (%d events)" % (index_file.name, count))
+    # The outline files hold every event, so they're rewritten whatever was generated
+    written = write_outlines(args.czml_dir, [iso for iso, _url, _flags in all_events], umbral_track_path)
+    print("Wrote %d outline files to %s/" % (len(written), written[0].parent.name if written else "outlines"))
     if missing:
         print("Not yet generated, so not in %s: %s" % (index_file.name, " ".join(missing)), file=sys.stderr)
     return errors
