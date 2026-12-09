@@ -67,8 +67,8 @@ function addLayer(name, dataSource) {
 // Whether we've tried to load the view state from the hash. Only ever do this exactly
 // once on page load _and_ don't also do a "fly-to" when doing it.
 let hasTriedToLoadUrlHash = false;
-// The hash the page was opened with, kept for the first event: the URL's may have changed by
-// the time that event is set up (see showEvent())
+// The hash the page was opened with, kept for the first event shown: the URL's may have
+// changed by the time that event is set up (see showEvent())
 const openingHash = document.location.hash;
 // An event's camera and clock setup (see showEvent()), when it loaded while the tracks were
 // shown, to run when the event is shown again
@@ -294,6 +294,10 @@ export function showEvent(event, { flyTo = true } = {}) {
     clearEvent();
     setMode('event');
     currentEvent = event;
+    // The hash the page was opened with is the first event's alone; if it's left before it
+    // has loaded, the hash goes unused
+    const hash = hasTriedToLoadUrlHash ? null : openingHash;
+    hasTriedToLoadUrlHash = true;
 
     // Load the umbral track CZML into the viewer and set viewer camera/clock from hash if
     // necessary. The umbral shadow (if any) is a separate, much larger compact document
@@ -316,9 +320,8 @@ export function showEvent(event, { flyTo = true } = {}) {
             // The event's clock, now: Cesium would copy it from the CZML on a later tick,
             // after the view's been recorded
             trackDataSource.clock?.getValue(viewer.clock);
-            if (!hasTriedToLoadUrlHash) {
-                hasTriedToLoadUrlHash = true;
-                urlLoadHashSucceeded = hashToViewer(viewer, openingHash);
+            if (hash) {
+                urlLoadHashSucceeded = hashToViewer(viewer, hash);
                 // The hash sets the camera and clock
                 if (urlLoadHashSucceeded) {
                     recordView(window.history.replaceState);
