@@ -8,7 +8,7 @@
     const count = $derived(filters.matching.length);
 </script>
 
-<h2 class="h4 px-4 pt-3 text-center">{count} Eclipse Track{count === 1 ? '' : 's'}</h2>
+<h2 class="h5 px-4 pt-3 text-center">{count} Eclipse Track{count === 1 ? '' : 's'}</h2>
 <div class="px-4 py-4">
     <FilterChips />
 </div>

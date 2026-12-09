@@ -21,16 +21,17 @@
         {@render children?.()}
     </div>
 
-    <!-- The tab hangs outside the column, over the globe. When the column is expanded on a
-         screen too narrow to show it there (narrower than the column plus the tab), it
-         hangs just inside the column instead. -->
+    <!-- The tab hangs outside the column, over the globe. Its left border lies over the
+         column's right border, continuing it past the title's banner. When the column is
+         expanded on a screen too narrow to show it there (narrower than the column plus the
+         tab), it hangs just inside the column instead. -->
     <button type="button" onclick={() => (expanded = !expanded)}
             aria-controls="side-panel" aria-expanded={expanded}
             aria-label={expanded ? 'Collapse panel' : 'Expand panel'}
             title={expanded ? 'Collapse panel' : 'Expand panel'}
-            class="btn-icon absolute top-3 left-full size-10 rounded-l-none border border-l-0 border-surface-800
+            class="btn-icon absolute top-3 left-full size-10 rounded-l-none border border-surface-800
                    bg-surface-950 text-surface-200 hover:bg-surface-800
-                   {expanded ? 'max-[22.5rem]:left-auto max-[22.5rem]:right-2 max-[22.5rem]:rounded-base max-[22.5rem]:border-l' : ''}">
+                   {expanded ? 'max-[22.5rem]:left-auto max-[22.5rem]:right-2 max-[22.5rem]:rounded-base' : ''}">
         {#if expanded}
             <PanelLeftClose size={20} />
         {:else}

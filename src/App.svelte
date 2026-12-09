@@ -1,4 +1,7 @@
 <script>
+    import banner1x from './banner-320x65.jpg';
+    import banner2x from './banner-640x130.jpg';
+    import banner4x from './banner-1280x260.jpg';
     import { onMount, untrack } from 'svelte';
     import { cubicOut } from 'svelte/easing';
     import { fly } from 'svelte/transition';
@@ -54,12 +57,17 @@
     // many come in between, so there's no need to debounce them); clicking one opens its
     // event.
     //
-    // On an event's page: that event. Whenever it changes, it's also recorded in the URL and
+    // On an event's page: that event. The camera flies to it when it's the first, or picked
+    // on its page (Previous/Next), but not when it was picked from the tracks on the globe,
+    // or is the one already shown. Whenever it changes, it's also recorded in the URL and
     // logged in Piwik. The first event keeps any camera/clock hash the page was opened with
     // (the globe applies it); later ones drop the previous event's, and the globe writes a
     // new one once it has flown to the event.
     let firstEvent = true;
+    let lastPage = navigation.page;
     $effect(() => {
+        const fromPage = lastPage;
+        lastPage = navigation.page;
         if (navigation.page === 'find') {
             const events = filters.matching;
             untrack(() => showTracks(events, {
@@ -72,7 +80,7 @@
         const event = eclipses.selected;
         if (!event) { return; }
         untrack(() => {
-            showEvent(event);
+            showEvent(event, { flyTo: fromPage !== 'find' });
             window.history.pushState(
                 event.iso,
                 'EclipseTracks.org | ' + event.date_string + ' ' + ucwords(event.type) + ' Solar Eclipse',
@@ -92,6 +100,11 @@
         navigation.go('event');
     }
 
+    // The title's banner, at the scale for the screen's pixel density (the panel is at most
+    // 20rem, 320px, wide), dimmed a little for the title over it
+    const BANNER_DIM = 'rgb(0 0 0 / 0.35)';
+    const BANNER = `linear-gradient(${BANNER_DIM}, ${BANNER_DIM}), image-set(url("${banner1x}") 1x, url("${banner2x}") 2x, url("${banner4x}") 4x)`;
+
     // Pages swipe sideways: deeper pages come in from the right, and back toward the root
     // from the left
     const swipe = sign => ({ x: sign * 320 * navigation.direction, opacity: 1, duration: 250, easing: cubicOut });
@@ -106,7 +119,13 @@
 
 <SidePanel bind:expanded={panelExpanded}>
     <div class="flex h-full flex-col">
-        <h1 bind:offsetHeight={titleHeight} class="h4 border-b border-surface-800 p-4 pr-14">EclipseTracks</h1>
+        <!-- The banner, filling the panel's width at its own proportions, with the title
+             over it, lifted off it by a drop shadow. Where the panel's own tab hangs
+             inside the panel (SidePanel's max-[22.5rem]), over the banner's right end, the
+             title keeps clear of it on both sides, and is smaller to fit. -->
+        <h1 bind:offsetHeight={titleHeight}
+            class="h4 flex aspect-[64/13] items-center justify-center border-b border-surface-800 bg-cover bg-center px-4 whitespace-nowrap text-[1.75rem]! text-shadow-lg/80! max-[22.5rem]:px-14 max-[22.5rem]:text-xl!"
+            style:background-image={BANNER}>EclipseTracks.org</h1>
 
         <!-- The tabs stay put while the page below them swipes. While the globe draws Find
              Eclipse Tracks' tracks, a status tab hangs off them: beside the tabs, or, where
@@ -134,6 +153,14 @@
                 </div>
             {/key}
         </div>
+
+        <!-- Like the title, stays put whatever the page. Darker than the rest of the panel,
+             its links included (Skeleton's anchor colours). -->
+        <footer class="space-y-1 border-t border-surface-800 px-3 py-1.5 text-center text-xs text-surface-600
+                       [--typo-anchor--color-dark:var(--color-primary-800)] [--typo-anchor--color-light:var(--color-primary-800)]">
+            <p>© {new Date().getFullYear()} <a class="anchor" href="https://github.com/Frencil/eclipsetracks" target="_blank" rel="noopener">EclipseTracks.org</a> · Built by <a class="anchor" href="https://www.frencil.com/" target="_blank" rel="noopener">Christoph Clark</a></p>
+            <p>Data from <a class="anchor" href="http://eclipse.gsfc.nasa.gov/solar.html" target="_blank" rel="noopener">Fred Espenak, NASA's GSFC</a></p>
+        </footer>
     </div>
 </SidePanel>
 

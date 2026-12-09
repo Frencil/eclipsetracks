@@ -9,7 +9,7 @@
 <div class="flex min-h-full flex-col">
     {#if eclipses.selected}
         {@const event = eclipses.selected}
-        <h2 class="h4 px-4 pt-3 text-center">{eventTitle(event)}</h2>
+        <h2 class="h5 px-4 pt-3 text-center">{eventTitle(event)}</h2>
         <section class="mx-4 mt-3 w-[280px] space-y-3">
             <TrackMap id={event.iso} width={280} height={140} />
             <LayerToggles {event} />

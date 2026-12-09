@@ -1,6 +1,7 @@
 // The Cesium side of the app: owns the viewer and everything loaded into it. Svelte drives
 // it through the exported functions; no Cesium object should ever be put in Svelte state.
 
+import { GlobeFade } from './globe_fade.js';
 import { ManyTracks } from './many_tracks.js';
 import { expandSampledPolygon } from './sampled_polygon.js';
 import { loadTrackCzml } from './track_czml.js';
@@ -54,11 +55,11 @@ const layers = {
 export function setLayerVisible(name, visible) {
     const layer = layers[name];
     layer.visible = visible;
-    if (layer.dataSource) { layer.dataSource.show = visible; }
+    if (layer.dataSource) { layer.dataSource.show = visible && mode === 'event'; }
 }
 
 function addLayer(name, dataSource) {
-    dataSource.show = layers[name].visible;
+    dataSource.show = layers[name].visible && mode === 'event';
     layers[name].dataSource = dataSource;
     viewer.dataSources.add(dataSource);
 }
@@ -91,11 +92,19 @@ export function createGlobe(container) {
     // updates can replace the viewer)
     mode = 'event';
     currentEvent = null;
+    looked = false;
+    fade = null;
+    resumeAnimating = false;
+    globeFade = new GlobeFade(viewer);
     manyTracks = new ManyTracks(viewer.scene, themeColor('--color-warning-500'));
     manyTracks.visible = false;
 
     // Turn on day/night lighting
     viewer.scene.globe.enableLighting = true;
+
+    // Smooth edges with FXAA. The multisampling Cesium does by default doesn't smooth the
+    // edges of lines clamped to the ground (track lines): their shader cuts them off sharply.
+    viewer.scene.postProcessStages.fxaa.enabled = true;
 
     // Update the hash on any complete move of the camera
     viewer.camera.moveEnd.addEventListener(onMoveEnd);
@@ -111,6 +120,9 @@ export function createGlobe(container) {
         trackInput.destroy();
         trackInput = null;
         hoveredIso = null;
+        cancelFade();
+        globeFade.destroy();
+        globeFade = null;
         manyTracks.destroy();
         manyTracks = null;
         viewer.destroy();
@@ -119,7 +131,7 @@ export function createGlobe(container) {
 }
 
 function onMoveEnd() {
-    if (!currentEvent) { return; }
+    if (!currentEvent || mode !== 'event') { return; }
     if (urlLoadHashSucceeded && !hasDeferredMoveEndFromUrlHashLoad) {
         hasDeferredMoveEndFromUrlHashLoad = true;
         return;
@@ -131,29 +143,31 @@ function onMoveEnd() {
     );
 }
 
-// Unload everything shown, for showEvent() or showTracks() to load something new
-// (Tracks mode's tracks are only hidden, by setMode())
-function clear() {
-    setHovered(null);
+// Unload the event shown, for showEvent() to load another. Neither mode unloads the other's
+// things: they're only hidden (by applyModeLook()), so switching back costs nothing.
+function clearEvent() {
     viewer.camera.cancelFlight();
     viewer.dataSources.removeAll(true);
     currentEvent = null;
     for (const layer of Object.values(layers)) { layer.dataSource = null; }
 }
 
+let resumeAnimating = false;
+
 function setMode(next) {
     if (next === mode) { return; }
     mode = next;
     const timeless = mode === 'tracks';
-    viewer.scene.globe.enableLighting = !timeless;
-    manyTracks.visible = timeless;
-    applyTerrain();
+    fadeTo(applyModeLook);
     for (const widget of [viewer.animation, viewer.timeline]) {
         widget.container.style.visibility = timeless ? 'hidden' : 'visible';
     }
+    // The event's clock pauses while it's hidden, and carries on when it's shown again
     if (timeless) {
-        viewer.clockTrackedDataSource = undefined;
+        resumeAnimating = viewer.clock.shouldAnimate;
         viewer.clock.shouldAnimate = false;
+    } else {
+        viewer.clock.shouldAnimate = resumeAnimating;
     }
 
     // Clicking a track selects its event, in place of the viewer's own entity selection
@@ -170,11 +184,83 @@ function setMode(next) {
     viewer.forceResize(); // so Cesium's credits move into the space they leave
 }
 
-// Replace whatever is loaded with the given event (see eclipses.svelte.js for its shape):
-// unload everything shown, load this event's layers, and fly to it
-export function showEvent(event) {
-    if (!viewer || (mode === 'event' && event === currentEvent)) { return; }
-    clear();
+// What changes the globe's look between modes: its lighting, terrain and the tracks shown.
+// Swapping terrain drops the globe's tiles until they reload, so fadeTo() hides the change.
+function applyModeLook() {
+    const timeless = mode === 'tracks';
+    viewer.scene.globe.enableLighting = !timeless;
+    manyTracks.visible = timeless;
+    for (const layer of Object.values(layers)) {
+        if (layer.dataSource) { layer.dataSource.show = layer.visible && !timeless; }
+    }
+    applyTerrain();
+}
+
+// Fade the globe (and its atmosphere's glow, and what's drawn on it, but not the stars around
+// it: see globe_fade.js) out, then apply a change to it, then fade it back in once its tiles have loaded (or after FADE_WAIT_MS, whichever is
+// first; flying to an event keeps tiles loading). The first change, before anything has been
+// shown, and changes for anyone preferring reduced motion, apply at once.
+const FADE_OUT_MS = 100;
+const FADE_IN_MS = 100;
+const FADE_WAIT_MS = 1500;
+let looked = false; // whether a mode's look has been shown
+let fade = null; // the fade under way: { timer, stopWaiting }
+let globeFade = null;
+
+function fadeTo(change) {
+    cancelFade();
+    if (!looked || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        looked = true;
+        globeFade.fade(false, 0);
+        change();
+        return;
+    }
+    globeFade.fade(true, FADE_OUT_MS, 'ease-in');
+    const current = fade = { timer: null, stopWaiting: null };
+    current.timer = setTimeout(() => {
+        change();
+        const scene = viewer.scene;
+        let frames = 0;
+        const fadeIn = () => {
+            current.stopWaiting();
+            globeFade.fade(false, FADE_IN_MS, 'ease-out');
+            if (fade === current) { fade = null; }
+        };
+        // Give the globe a couple of frames to start loading its new tiles before asking
+        // whether they've all loaded
+        const removeListener = scene.postRender.addEventListener(() => {
+            if (++frames > 2 && scene.globe.tilesLoaded) { fadeIn(); }
+        });
+        current.timer = setTimeout(fadeIn, FADE_WAIT_MS);
+        current.stopWaiting = () => {
+            removeListener();
+            clearTimeout(current.timer);
+        };
+    }, FADE_OUT_MS);
+}
+
+// Stop a fade under way, leaving the canvas as it is, and the change it was to make unmade
+function cancelFade() {
+    if (!fade) { return; }
+    clearTimeout(fade.timer);
+    fade.stopWaiting?.();
+    fade = null;
+}
+
+// Show the given event (see eclipses.svelte.js for its shape), in 'event' mode. A new event
+// replaces the one loaded: its layers load, its clock starts, and, with flyTo, the camera
+// flies to it; otherwise the camera stays where it is (as when it was picked from the tracks
+// on the globe).
+export function showEvent(event, { flyTo = true } = {}) {
+    if (!viewer) { return; }
+    looked = true;
+    setHovered(null);
+    // Back to the event already loaded: just show it again, with the camera where it is
+    if (event === currentEvent) {
+        setMode('event');
+        return;
+    }
+    clearEvent();
     setMode('event');
     currentEvent = event;
 
@@ -186,17 +272,17 @@ export function showEvent(event) {
     loadTrackCzml(event).then(czml => trackDataSource.load(czml).then(() => czml)).then(czml => {
         // Ignore loads that finish after the user has moved on to another event
         if (currentEvent !== event) { return; }
-        let shouldFlyTo = true;
+        for (const entity of trackDataSource.entities.values) {
+            if (entity.polyline) { entity.polyline.width = TRACK_LINE_WIDTH; }
+        }
         if (!hasTriedToLoadUrlHash) {
             hasTriedToLoadUrlHash = true;
             urlLoadHashSucceeded = hashToViewer(viewer);
-            if (urlLoadHashSucceeded) { shouldFlyTo = false; }
+            // The hash sets the camera and clock
+            if (urlLoadHashSucceeded) { return; }
         }
-        if (shouldFlyTo) {
-            viewer.camera.flyTo({ destination: cameraPosition(czml) });
-            // Start the clock when flying to a new event
-            viewer.clock.shouldAnimate = true;
-        }
+        if (flyTo) { viewer.camera.flyTo({ destination: cameraPosition(czml) }); }
+        viewer.clock.shouldAnimate = true;
     }).catch(err => {
         console.error('Unable to load umbral track for ' + event.iso + ': ' + err);
     });
@@ -221,6 +307,10 @@ export function showEvent(event) {
     viewer.clockTrackedDataSource = trackDataSource;
 }
 
+// The width of an event's track lines (its limits and central line), in pixels, in place of
+// the CZML's
+const TRACK_LINE_WIDTH = 3;
+
 // Where to fly to for an event: 10,000 km above the middle of its central line (from its
 // umbral track CZML)
 function cameraPosition(czml) {
@@ -240,9 +330,11 @@ export function showTracks(events, { onSelect = null, onHover = null, onBusy = n
     onHoverTrack = onHover;
     onBusyTracks = onBusy;
     if (mode !== 'tracks') {
-        clear();
+        // Leave the camera where it is, even mid-flight to the event
+        viewer.camera.cancelFlight();
         setMode('tracks');
     }
+    looked = true;
     if (hoveredIso && !events.some(event => event.iso === hoveredIso)) { setHovered(null); }
     manyTracks.show(events);
 }

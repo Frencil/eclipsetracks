@@ -6,8 +6,9 @@
 export const LAYERS = [
     { name: 'umbralTrack', label: 'Umbral Track' },
     { name: 'umbralShadow', label: 'Umbral Shadow', available: event => event.has_umbral_shadow },
-    { name: 'penumbralTrack', label: 'Penumbral Track', planned: true },
-    { name: 'penumbralShadow', label: 'Penumbral Shadow', planned: true },
+    // Not shown until the penumbral layers are built
+    // { name: 'penumbralTrack', label: 'Penumbral Track', planned: true },
+    // { name: 'penumbralShadow', label: 'Penumbral Shadow', planned: true },
 ];
 
 export const layerVisibility = $state(Object.fromEntries(LAYERS.filter(l => !l.planned).map(({ name }) => [name, true])));
