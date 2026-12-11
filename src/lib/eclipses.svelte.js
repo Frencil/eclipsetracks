@@ -75,8 +75,12 @@ class Eclipses {
                 regions,
                 region_string: formatRegionString(regions),
                 has_umbral_shadow: flags.includes('umbral_shadow'),
+                has_penumbral_shadow: flags.includes('penumbral_shadow'),
+                has_penumbral_track: flags.includes('penumbral_track'),
                 umbral_track_path: 'czml/' + iso + '.umbral_track.czml?r=' + __CACHE_KEY__,
                 umbral_shadow_path: 'czml/' + iso + '.umbral_shadow.json?r=' + __CACHE_KEY__,
+                penumbral_shadow_path: 'czml/' + iso + '.penumbral_shadow.json?r=' + __CACHE_KEY__,
+                penumbral_track_path: 'czml/' + iso + '.penumbral_track.czml?r=' + __CACHE_KEY__,
             });
             isos.push(iso);
         }

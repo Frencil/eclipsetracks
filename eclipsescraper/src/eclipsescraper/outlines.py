@@ -78,9 +78,13 @@ def _angle(a, b):
 
 def _distance(p, a, b, normal):
     """How far point p is (in degrees of arc) from the great circle arc from a to b, whose
-    plane's unit normal is `normal` (None if a and b are too close to define one)"""
+    plane's unit normal is `normal` (None if a and b are too close to define one): from the
+    arc itself where p is beside it, and otherwise from the nearer end (not from the rest of
+    the great circle, which a long, curving line can come back near)"""
     if normal is None:
         return _angle(p, a)
+    if _dot(_cross(a, p), normal) < 0 or _dot(_cross(p, b), normal) < 0:
+        return min(_angle(p, a), _angle(p, b))
     return abs(math.degrees(math.asin(max(-1.0, min(1.0, _dot(p, normal))))))
 
 

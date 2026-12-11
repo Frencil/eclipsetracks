@@ -13,7 +13,7 @@
     import PageTabs from './components/PageTabs.svelte';
     import SidePanel from './components/SidePanel.svelte';
     import StatusTab from './components/StatusTab.svelte';
-    import TrackTooltip from './components/TrackTooltip.svelte';
+    import GlobeTooltip from './components/GlobeTooltip.svelte';
     import EventPage from './pages/EventPage.svelte';
     import FindPage from './pages/FindPage.svelte';
 
@@ -41,8 +41,10 @@
         };
     });
 
-    // Whether the globe is still loading or drawing Find Eclipse Tracks' tracks
+    // Whether the globe is still loading or drawing Find Eclipse Tracks' tracks, or an event's
+    // layers (each mode reports its own)
     let renderingTracks = $state(false);
+    let loadingEvent = $state(false);
 
     // For placing the status tab (see below): the title's height, where the side panel's own
     // tab ends (SidePanel's top-3 and size-10), and whether the screen is too narrow for
@@ -81,7 +83,13 @@
         const event = eclipses.selected;
         if (!event) { return; }
         untrack(() => {
-            const reshown = showEvent(event, { flyTo: fromPage !== 'find' });
+            const reshown = showEvent(event, {
+                flyTo: fromPage !== 'find',
+                onHover: label => (hoveredFeature = label),
+                onSelect: label => (selectedFeature = label),
+                onSelectedMove: position => (selectedAnchor = position),
+                onBusy: busy => (loadingEvent = busy),
+            });
             window.history.pushState(
                 event.iso,
                 'EclipseTracks.org | ' + event.date_string + ' ' + ucwords(event.type) + ' Solar Eclipse',
@@ -92,8 +100,16 @@
         });
     });
 
-    // The track under the mouse on Find Eclipse Tracks' globe, for its tooltip
+    // What's under the mouse on the globe, for its tooltip: on Find Eclipse Tracks, a track
+    // (its event's iso); on an event's page, one of the event's features (its description:
+    // { text, glyph }, see GlobeTooltip)
     let hoveredIso = $state(null);
+    let hoveredFeature = $state.raw(null);
+    // The feature selected (clicked) on an event's page: its description, and where its
+    // tooltip stays (on the page, following the feature as it and the camera move; null
+    // while it's out of sight)
+    let selectedFeature = $state.raw(null);
+    let selectedAnchor = $state.raw(null);
 
     // A track clicked on the globe opens its event's page
     function openEvent(iso) {
@@ -129,13 +145,16 @@
             style:background-image={BANNER}>EclipseTracks.org</h1>
 
         <!-- The tabs stay put while the page below them swipes. While the globe draws Find
-             Eclipse Tracks' tracks, a status tab hangs off them: beside the tabs, or, where
+             Eclipse Tracks' tracks, or loads an event's layers, a status tab hangs off them: beside the tabs, or, where
              the panel's own tab hangs inside the panel, as far below them as they are below
              that tab. -->
         <div class="relative">
             <PageTabs />
             {#if navigation.page === 'find' && renderingTracks}
                 <StatusTab status="Rendering Tracks..." inside={panelExpanded && narrowScreen}
+                           gap={titleHeight - PANEL_TAB_BOTTOM} />
+            {:else if navigation.page === 'event' && loadingEvent}
+                <StatusTab status="Loading Eclipse..." inside={panelExpanded && narrowScreen}
                            gap={titleHeight - PANEL_TAB_BOTTOM} />
             {/if}
         </div>
@@ -157,7 +176,7 @@
 
         <!-- Like the title, stays put whatever the page. Darker than the rest of the panel,
              its links included (Skeleton's anchor colours). -->
-        <footer class="space-y-1 border-t border-surface-800 px-3 py-1.5 text-center text-xs text-surface-600
+        <footer class="space-y-1 border-t border-surface-800 px-3 py-1.5 text-center text-[0.6875rem] text-surface-600
                        [--typo-anchor--color-dark:var(--color-primary-800)] [--typo-anchor--color-light:var(--color-primary-800)]">
             <p>© {new Date().getFullYear()} <a class="anchor" href="https://github.com/Frencil/eclipsetracks" target="_blank" rel="noopener">EclipseTracks.org</a> · Built by <a class="anchor" href="https://www.frencil.com/" target="_blank" rel="noopener">Christoph Clark</a></p>
             <p>Data from <a class="anchor" href="http://eclipse.gsfc.nasa.gov/solar.html" target="_blank" rel="noopener">Fred Espenak, NASA's GSFC</a></p>
@@ -171,5 +190,7 @@
 <div bind:this={cesiumContainer}
      class="absolute inset-y-0 right-0 left-0 {panelExpanded ? 'sm:left-80' : ''}"></div>
 
-<TrackTooltip iso={navigation.page === 'find' ? hoveredIso : null} />
+<GlobeTooltip iso={navigation.page === 'find' ? hoveredIso : null}
+              feature={navigation.page === 'find' ? null : hoveredFeature} />
+<GlobeTooltip feature={navigation.page === 'find' ? null : selectedFeature} anchor={selectedAnchor} />
 

@@ -310,7 +310,13 @@ class EclipseTrack:
     # Generate a CZML document for rendering this track. The clock covers the path table's
     # times, extended to cover extra_interval (UTC datetimes) if given, e.g. the whole time the
     # umbral shadow (a separate CZML document with no clock) is on the Earth.
-    def czml(self, extra_interval=None):
+    #
+    # The track's lines are the path table's, unless `lines` gives the modeled ones
+    # (shadow.umbral_track_lines(): {"north", "central", "south"} lists of (lon, lat)), which
+    # run on to the track's ends. Its outline (the fill) is the northern limit, then the
+    # southern one back, joined at each end: through the central line's end, where modeled
+    # (which is on the curve the track ends at), or straight across, from the path table.
+    def czml(self, extra_interval=None, lines=None):
 
         iso = self.date.isoformat()
         start, end = self.interval()
@@ -321,18 +327,21 @@ class EclipseTrack:
             end = max(end, (extra_interval[1].replace(microsecond=0) + datetime.timedelta(seconds=1)).strftime(fmt))
 
         # Polyline waypoints for the northern limit, central line, and southern limit
-        north_polyline_degrees = []
-        central_polyline_degrees = []
-        south_polyline_degrees = []
-        for t in range(len(self.time)):
-            north_polyline_degrees += [self.position['north'][t][0], self.position['north'][t][1], 0.0]
-            central_polyline_degrees += [self.position['central'][t][0], self.position['central'][t][1], 0.0]
-            south_polyline_degrees += [self.position['south'][t][0], self.position['south'][t][1], 0.0]
+        def degrees(points):
+            return [v for lon, lat in points for v in (round(lon, 4), round(lat, 4), 0.0)]
+
+        if lines is None:
+            lines = {side: [tuple(self.position[side][t][:2]) for t in range(len(self.time))]
+                     for side in ('north', 'central', 'south')}
+            caps = ([], [])
+        else:
+            caps = ([lines['central'][-1]], [lines['central'][0]])
+        north_polyline_degrees = degrees(lines['north'])
+        central_polyline_degrees = degrees(lines['central'])
+        south_polyline_degrees = degrees(lines['south'])
 
         # Generate a list of positions representing the track as an enclosed polygon
-        track_polygon_positions = list(north_polyline_degrees)
-        for offset in range(len(south_polyline_degrees) - 3, -1, -3):
-            track_polygon_positions += south_polyline_degrees[offset:offset+3]
+        track_polygon_positions = degrees(lines['north'] + caps[0] + lines['south'][::-1] + caps[1])
 
         packets = [
             Packet(
@@ -360,6 +369,12 @@ class EclipseTrack:
                 ),
             ),
         ]
+        # The Moon's apparent diameter over the Sun's along the track, as [least, greatest] (the
+        # path table's, ends included): under 1 where it's annular, over 1 where it's total
+        ratios = [r for r in self.ms_diam_ratio + self.limits['ms_diam_ratio'] if r is not None]
+        if ratios:
+            packets.append(Packet(id="track_properties_%s" % iso,
+                                  properties={"diameterRatio": [min(ratios), max(ratios)]}))
         for line_id, degrees, rgba in (
             ("track_north_line", north_polyline_degrees, TRACK_LIMIT_RGBA),
             ("track_central_line", central_polyline_degrees, TRACK_CENTRAL_RGBA),

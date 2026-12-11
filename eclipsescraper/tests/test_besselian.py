@@ -5,10 +5,12 @@ import unittest
 
 from eclipsescraper import BesselianElements, EclipseTrack, beselm_url, parse_beselm_html
 from eclipsescraper.shadow import (
-    PENUMBRA, WGS84_A, Cone, axis_point, central_interval, shadow_boundary, shadow_interval, shadow_outline,
-    adaptive_samples, expand_sampled_polygon, penumbral_shadow_compact, shadow_window,
-    umbral_shadow_compact,
+    PENUMBRA, WGS84_A, Cone, ShadowSnapshot, _margin, axis_point, central_interval, shadow_boundary,
+    shadow_interval, shadow_limits, shadow_outline, adaptive_samples, expand_sampled_polygon,
+    penumbral_shadow_compact, penumbral_track_czml, shadow_window, umbral_edge_magnitude,
+    umbral_shadow_compact, umbral_track_lines,
 )
+from eclipsescraper.common import DEFAULT_ELEMENTS_FILE
 
 from .test_eclipsescraper import read_fixture
 
@@ -271,9 +273,9 @@ class PenumbralShadowTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.elements = BesselianElements(parse_beselm_html(read_fixture('SE2027Feb06Abeselm.html')))
-        # Coarse, as for the umbra: structure is what's tested here
+        # Coarse, as for the umbra, and every 25% rather than 5%: structure is what's tested here
         cls.compact, cls.interval = penumbral_shadow_compact(
-            '2027-02-06', cls.elements, n_vertices=12, tolerance_km=200)
+            '2027-02-06', cls.elements, step=25, n_vertices=12, tolerance_km=200)
         cls.packets = expand_sampled_polygon(json.loads(json.dumps(cls.compact)))
 
     # The penumbra is on the Earth from before the umbra arrives until after it leaves, and
@@ -322,6 +324,8 @@ class PenumbralShadowTestCase(unittest.TestCase):
 
     def test_shadow_packets(self):
         self.assertEqual(self.compact['version'], 2)
+        # How far apart the polygons are, as for the penumbral track's lines
+        self.assertAlmostEqual(self.compact['stepKm'], 953, delta=1)
         self.assertEqual(self.packets[0], {'id': 'document', 'version': '1.1',
                                            'name': 'EclipseTracks.org 2027-02-06 penumbral shadow'})
         polygons = [p for p in self.packets if 'polygon' in p]
@@ -353,3 +357,139 @@ class PenumbralShadowTestCase(unittest.TestCase):
         from czml3 import Document, Packet
         doc = json.loads(Document(packets=[Packet(**p) for p in self.packets]).dumps())
         self.assertEqual(len(doc), len(self.packets))
+
+
+def unit(lon, lat):
+    lon, lat = math.radians(lon), math.radians(lat)
+    return (math.cos(lat) * math.cos(lon), math.cos(lat) * math.sin(lon), math.sin(lat))
+
+
+class PenumbralTrackTestCase(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.elements = BesselianElements(parse_beselm_html(read_fixture('SE2027Feb06Abeselm.html')))
+        cls.limits = shadow_limits(cls.elements, PENUMBRA, step_seconds=300, max_gap_km=500)
+
+    # 2027-02-06's partial eclipse has both limits, each one unbroken line: the northern from
+    # the eastern Pacific to off northwest Africa, the southern over Antarctica to South Africa
+    def test_limits(self):
+        north, south = self.limits['north'], self.limits['south']
+        self.assertEqual((len(north), len(south)), (1, 1))
+        self.assertTrue(min(lat for _lon, lat in north[0]) > -15)
+        self.assertTrue(max(lat for _lon, lat in north[0]) > 30)
+        self.assertTrue(min(lat for _lon, lat in south[0]) < -80)
+        self.assertTrue(max(lat for _lon, lat in south[0]) < -30)
+
+    # A limit point is where the penumbra's edge grazes the ground: over the whole eclipse,
+    # the point comes to the edge (to within a few km, on this coarse time grid) but is never
+    # inside the shadow
+    def test_limit_points_graze(self):
+        start, end = shadow_window(self.elements, PENUMBRA)
+        snaps = []
+        t = start
+        while t <= end:
+            snaps.append(ShadowSnapshot(self.elements, t, PENUMBRA))
+            t += datetime.timedelta(seconds=30)
+        e2 = 1 - (1 - 1 / 298.257223563) ** 2
+        for line in self.limits['north'] + self.limits['south']:
+            for lon, lat in line[::max(1, len(line) // 5)]:
+                lo, la = math.radians(lon), math.radians(lat)
+                n = 1 / math.sqrt(1 - e2 * math.sin(la) ** 2)
+                p = (n * math.cos(la) * math.cos(lo), n * math.cos(la) * math.sin(lo), n * (1 - e2) * math.sin(la))
+                closest = min(_margin(s, p) for s in snaps if sum(a * b for a, b in zip(p, s.zhat)) > 0)
+                self.assertAlmostEqual(closest * WGS84_A / 1000, 0, delta=5)
+
+    # An annular eclipse's annulus leaves the Sun's edge showing, so its umbra takes over
+    # below magnitude 100%: here at about 91%
+    def test_umbral_edge_magnitude(self):
+        self.assertAlmostEqual(umbral_edge_magnitude(self.elements), 0.914, places=3)
+
+    # One line per side for every 5% up to the umbra's edge (coarsely, with 25% steps, to
+    # keep the test quick), each with its magnitude and the event's step between lines
+    def test_czml(self):
+        packets = self.czml()
+        self.assertEqual(packets[0]['id'], 'document')
+        self.assertNotIn('clock', packets[0])
+        self.assertEqual([p['id'] for p in packets[1:]],
+                         ['penumbral_track_m%02d_%s_line_2027-02-06' % (m, side)
+                          for m in (0, 25, 50, 75) for side in ('north', 'south')])
+        self.assertEqual([p['properties']['magnitude'] for p in packets[1:]], [0, 0, 25, 25, 50, 50, 75, 75])
+        # 25% of the penumbra's radius on the fundamental plane, about 0.6 equatorial radii
+        self.assertAlmostEqual(packets[1]['properties']['stepKm'], 953, delta=5)
+        self.assertEqual(packets[1]['polyline']['material']['solidColor']['color']['rgba'], [110, 70, 150, 255])
+
+    # No spurs: a line never turns back on itself (see _despur)
+    def test_no_spurs(self):
+        for p in self.czml()[1:]:
+            d = p['polyline']['positions']['cartographicDegrees']
+            v = [unit(d[i], d[i + 1]) for i in range(0, len(d), 3)]
+            for i in range(1, len(v) - 1):
+                a = [v[i][k] - v[i - 1][k] for k in range(3)]
+                b = [v[i + 1][k] - v[i][k] for k in range(3)]
+                cos = sum(x * y for x, y in zip(a, b)) / math.sqrt(sum(x * x for x in a) * sum(x * x for x in b))
+                self.assertGreater(cos, -0.5, p['id'])
+
+    _czml = None
+
+    @classmethod
+    def czml(cls):
+        if cls._czml is None:
+            cls._czml = penumbral_track_czml('2027-02-06', cls.elements, step=25)
+        return cls._czml
+
+
+def km_to_line(p, line):
+    """Distance in km (spherical) from point p to an open line of (lon, lat) vertices, joined
+    by great circle arcs (as the site draws them: simplified lines' can be thousands of km)"""
+    from eclipsescraper.outlines import _cross, _distance, _dot, _vector
+
+    def to_arc(a, b):
+        a, b = _vector(*a), _vector(*b)
+        n = _cross(a, b)
+        length = math.sqrt(_dot(n, n))
+        return _distance(_vector(*p), a, b, tuple(x / length for x in n) if length > 1e-12 else None)
+    return min(to_arc(a, b) for a, b in zip(line, line[1:])) * math.pi / 180 * 6371.0
+
+
+class UmbralTrackLinesTestCase(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.elements = BesselianElements(parse_beselm_html(read_fixture('SE2027Feb06Abeselm.html')))
+        cls.lines = umbral_track_lines(cls.elements)
+        cls.track = EclipseTrack(datetime.date(2027, 2, 6))
+        cls.track.loadFromRawHTML(read_fixture('SE2027Feb06Apath.html'))
+
+    # The modeled lines follow NASA's path table's (to within their simplification, ~1 km)
+    def test_matches_nasa_path_table(self):
+        for side in ('north', 'central', 'south'):
+            for point in self.track.position[side][::5]:
+                self.assertLess(km_to_line(point[:2], self.lines[side]), 2, '%s at %s' % (side, point))
+
+    # ...and run on past the path table's ends: here hundreds of km at either end
+    def test_runs_past_path_table(self):
+        for side in ('north', 'central', 'south'):
+            table = self.track.position[side]
+            self.assertGreater(km(self.lines[side][0], table[0][:2]), 300, side)
+            self.assertGreater(km(self.lines[side][-1], table[-1][:2]), 300, side)
+
+    # At each end, the central line ends between the limits' ends, closing the track's outline
+    def test_ends_meet(self):
+        for i in (0, -1):
+            north, central, south = (self.lines[side][i] for side in ('north', 'central', 'south'))
+            self.assertLess(km(north, central) + km(central, south), 1.5 * km(north, south))
+
+    # A total eclipse's umbra is past its cone's apex at the Earth, which once swapped its
+    # limits: 2024-04-08's track runs northeast, so its northern limit is the northwestern one
+    def test_total_eclipse_sides(self):
+        elements = json.loads(DEFAULT_ELEMENTS_FILE.read_text())['2024-04-08']
+        lines = umbral_track_lines(BesselianElements(elements))
+        north, south = lines['north'], lines['south']
+        self.assertGreater(north[len(north) // 2][1], south[len(south) // 2][1])
+
+    # A hybrid eclipse's limits meet where it turns between annular and total, breaking them
+    # there: joined, 1987-03-29's track is whole
+    def test_hybrid_joined(self):
+        elements = json.loads(DEFAULT_ELEMENTS_FILE.read_text())['1987-03-29']
+        self.assertIsNotNone(umbral_track_lines(BesselianElements(elements)))

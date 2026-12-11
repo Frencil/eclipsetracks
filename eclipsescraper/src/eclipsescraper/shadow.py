@@ -35,11 +35,14 @@ All lengths are in units of the Earth's equatorial radius, as in the Besselian e
 unless noted as km.
 """
 
+import concurrent.futures
 import datetime
 import math
+import os
 
 
-from .common import CZML_VERSION, PENUMBRAL_SHADOW_RGBA, UMBRAL_SHADOW_RGBA
+from .common import CZML_VERSION, PENUMBRAL_SHADOW_RGBA, PENUMBRAL_TRACK_LIMIT_RGBA, UMBRAL_SHADOW_RGBA
+from .outlines import simplify
 
 # WGS-84
 WGS84_A = 6378137.0
@@ -661,6 +664,320 @@ def shadow_window(elements, cone=UMBRA):
     return start, end
 
 
+# Limits of a shadow's path
+# -------------------------
+# A shadow's northern and southern limits are the envelope of its moving edge: the points
+# the edge reaches but never passes. At any instant they're the points of the edge that are
+# moving along it rather than across it, i.e. where the edge stops advancing over the ground.
+# For a ground point p on the edge at time t, how far p lies outside the shadow (margin())
+# is momentarily 0 and, at a limit point, stationary: it's growing on one side of the limit
+# point (the edge receding from the ground there) and shrinking on the other. So the limit
+# points are the roots, around the edge, of the change in margin from just before t to just
+# after.
+
+# Half the time step over which the edge's motion is measured (seconds)
+LIMIT_DT = datetime.timedelta(seconds=1)
+# Generator angles scanned around the edge for limit points, before refining each by bisection
+LIMIT_SCAN = 360
+
+
+def _margin(snap, p):
+    """How far (equatorial radii, on the fundamental plane) ECEF point p lies outside the
+    shadow cone at snap's instant; negative when inside."""
+    xi, eta = snap.plane(p)
+    return math.hypot(xi - snap.x, eta - snap.y) - abs(snap.l - _dot(p, snap.zhat) * snap.tan_f)
+
+
+def limit_points(elements, utc, cone=PENUMBRA):
+    """The shadow's limit points at an instant, as {"north": (lon, lat) or None, "south": ...}.
+
+    North and south are the edge's left and right sides as the shadow moves across the
+    fundamental plane (eastward, so left is north). Either may be missing: off the sunlit
+    Earth, or beyond a pole the shadow covers.
+    """
+    snap = ShadowSnapshot(elements, utc, cone)
+    before = ShadowSnapshot(elements, utc - LIMIT_DT, cone)
+    after = ShadowSnapshot(elements, utc + LIMIT_DT, cone)
+    wx, wy = after.x - before.x, after.y - before.y  # the shadow's motion
+
+    def change(q):
+        p = snap.cone_point(q)
+        return None if p is None else _margin(after, p) - _margin(before, p)
+
+    scan = [(q, change(q)) for q in (TWO_PI * i / LIMIT_SCAN for i in range(LIMIT_SCAN + 1))]
+    # Where part of the edge is off the sunlit Earth, add the last sunlit points at either
+    # end of it: near sunrise/sunset a limit point can lie between them and the scan's
+    # nearest sunlit samples
+    samples = list(scan)
+    for (qa, a), (qb, b) in zip(scan, scan[1:]):
+        if (a is None) == (b is None):
+            continue
+        lo, hi = (qa, qb) if a is not None else (qb, qa)  # sunlit, off
+        for _ in range(40):
+            mid = (lo + hi) / 2
+            if change(mid) is None:
+                hi = mid
+            else:
+                lo = mid
+        samples.append((lo, change(lo)))
+    samples.sort(key=lambda qv: qv[0])
+    found = {"north": None, "south": None}
+    for (qa, a), (qb, b) in zip(samples, samples[1:]):
+        if a is None or b is None or (a > 0) == (b > 0):
+            continue
+        for _ in range(50):
+            qm = (qa + qb) / 2
+            m = change(qm)
+            if m is None:
+                break
+            if (m > 0) == (a > 0):
+                qa, a = qm, m
+            else:
+                qb = qm
+        q = (qa + qb) / 2
+        p = snap.cone_point(q)
+        if p is None:
+            continue
+        # Which side of the shadow's track the point is on, from where it is relative to the
+        # shadow's center (not from q: past the cone's apex, as the umbra of a total eclipse
+        # is at the Earth, generators come through from the opposite side)
+        xi, eta = snap.plane(p)
+        side = "north" if wx * (eta - snap.y) - wy * (xi - snap.x) > 0 else "south"
+        if found[side] is None:
+            found[side] = ecef_to_geodetic(p)
+    return found
+
+
+# How sharply (degrees) a limit may turn before it's taken for a spur (see _despur)
+SPUR_TURN = 150
+
+
+def _despur(line):
+    """A limit line without its spurs. Near where a limit meets sunrise or sunset, the
+    shadow's edge has two points moving along it on the same side, on two branches that
+    meet in a cusp; limit_points finds one or the other, so the line can jump to the other
+    branch and run back along it to the cusp: out and back, a spur. Dropping each point the
+    line turns back sharply at (until there are none) leaves it running to the cusp."""
+    line = list(line)
+    while True:
+        vectors = [_ecef_km(*p) for p in line]
+        for i in range(1, len(line) - 1):
+            a = [vectors[i][k] - vectors[i - 1][k] for k in range(3)]
+            b = [vectors[i + 1][k] - vectors[i][k] for k in range(3)]
+            length = math.sqrt(sum(x * x for x in a) * sum(x * x for x in b))
+            if length and sum(x * y for x, y in zip(a, b)) / length < math.cos(math.radians(SPUR_TURN)):
+                del line[i]
+                break
+        else:
+            return line
+
+
+def shadow_limits(elements, cone=PENUMBRA, step_seconds=30, max_gap_km=50.0, min_step_seconds=0.5):
+    """The shadow's northern and southern limits over the whole time it's on the Earth, as
+    {"north": [line, ...], "south": [line, ...]}, each line a list of (lon, lat) in time
+    order (but for spurs, removed: see _despur); a limit that comes and goes is split into
+    several lines. Sampled every
+    step_seconds, and more finely wherever consecutive points are over max_gap_km apart.
+    Empty lists if the shadow misses the Earth.
+    """
+    window = shadow_window(elements, cone)
+    if window is None:
+        return {"north": [], "south": []}
+    start, end = window
+
+    def sample(t):
+        return t, limit_points(elements, t, cone)
+
+    def gap_km(a, b, side):
+        pa, pb = a[1][side], b[1][side]
+        return math.dist(_ecef_km(*pa), _ecef_km(*pb)) if pa and pb else 0.0
+
+    def refine(a, b):
+        if (b[0] - a[0]).total_seconds() <= min_step_seconds:
+            return [a]
+        if max(gap_km(a, b, "north"), gap_km(a, b, "south")) <= max_gap_km and \
+                all((a[1][side] is None) == (b[1][side] is None) for side in ("north", "south")):
+            return [a]
+        mid = sample(a[0] + (b[0] - a[0]) / 2)
+        return refine(a, mid) + refine(mid, b)
+
+    times = [start]
+    while times[-1] + datetime.timedelta(seconds=step_seconds) < end:
+        times.append(times[-1] + datetime.timedelta(seconds=step_seconds))
+    times.append(end)
+    coarse = [sample(t) for t in times]
+    samples = []
+    for a, b in zip(coarse, coarse[1:]):
+        samples += refine(a, b)
+    samples.append(coarse[-1])
+
+    limits = {}
+    for side in ("north", "south"):
+        lines, line = [], []
+        for _t, points in samples:
+            if points[side] is None:
+                if len(line) > 1:
+                    lines.append(line)
+                line = []
+            else:
+                line.append(points[side])
+        if len(line) > 1:
+            lines.append(line)
+        limits[side] = [_despur(line) for line in lines]
+    return limits
+
+
+# The umbral track's lines, modeled: NASA's path tables only cover the times the whole of the
+# umbra is on the Earth, so a track drawn from them stops short of its ends, cut off
+# straight. The model's limits run on to where they meet sunrise or sunset, and so does its
+# central line, between them; together they bound the whole track (see umbral_track_lines).
+UMBRAL_TRACK_TOLERANCE = 0.01  # how far simplified lines may stray (degrees; ~1 km)
+UMBRAL_TRACK_STEP_SECONDS = 30  # how often the central line is sampled (then simplified)
+# Where a hybrid eclipse turns from annular to total (or back), its track narrows to nothing,
+# and its limits break off there: pieces of a limit this close (km) are one line
+UMBRAL_TRACK_JOIN_KM = 10
+
+
+def _surface_km(p, q):
+    return math.dist(_ecef_km(*p), _ecef_km(*q))
+
+
+def _joined(lines):
+    """A limit's lines, consecutive ones that meet (see UMBRAL_TRACK_JOIN_KM) joined"""
+    joined = []
+    for line in lines:
+        if joined and _surface_km(joined[-1][-1], line[0]) <= UMBRAL_TRACK_JOIN_KM:
+            joined[-1] = joined[-1] + line
+        else:
+            joined.append(list(line))
+    return joined
+
+
+def umbral_track_lines(elements, tolerance=UMBRAL_TRACK_TOLERANCE):
+    """The umbral (or antumbral) track's northern limit, central line and southern limit,
+    from the model, each a list of (lon, lat) in time order, simplified to within tolerance
+    degrees: {"north": [...], "central": [...], "south": [...]}, or None where the model
+    doesn't give one whole track (a limit missing or broken, as where the umbra covers a
+    pole, or no central line), for the track to keep NASA's lines. (A hybrid eclipse's
+    limits meet where it turns between annular and total: there they're joined.)
+
+    At each end, the three lines end on the sunrise (or sunset) line, the central one between
+    the others, so north, the central line's end, south (back), and the central line's start
+    outline the whole track."""
+    limits = {side: _joined(lines) for side, lines in shadow_limits(elements, UMBRA).items()}
+    window = shadow_window(elements, UMBRA)
+    interval = window and _interval(lambda t: axis_point(elements, t) is not None, *window)
+    if interval is None or len(limits["north"]) != 1 or len(limits["south"]) != 1:
+        return None
+    start, end = interval
+    n = max(2, math.ceil((end - start).total_seconds() / UMBRAL_TRACK_STEP_SECONDS))
+    central = [p for p in (axis_point(elements, start + (end - start) * i / n) for i in range(n + 1)) if p]
+    north, south = limits["north"][0], limits["south"][0]
+    if len(central) < 2:
+        return None
+    # The central line ends between the limits' ends (as nearly as a cap's curve allows)
+    for i in (0, -1):
+        across = _surface_km(north[i], south[i])
+        if _surface_km(north[i], central[i]) + _surface_km(central[i], south[i]) > 2 * across + 100:
+            return None
+    return {side: simplify(line, tolerance) for side, line in
+            (("north", north), ("central", central), ("south", south))}
+
+
+# The penumbral track's lines: the limits of every PENUMBRAL_TRACK_STEP of eclipse magnitude
+# (in percent), from the penumbra's outer edge (0) up to where the umbra takes over. The site
+# shows every line, or every 2nd or 4th, as the camera's distance allows them room.
+PENUMBRAL_TRACK_STEP = 5
+# How far the lines may stray from the true limits when simplified (degrees; ~1 km)
+PENUMBRAL_TRACK_TOLERANCE = 0.01
+
+
+def umbral_edge_magnitude(elements):
+    """The least magnitude, by the penumbra's measure (see Cone), at the umbra's edge while
+    the umbra is on the Earth: 1 for a total eclipse, and less for an annular one, whose
+    annulus leaves some of the Sun uncovered. Lines of greater magnitude would fall inside
+    the umbral track, where the penumbra's measure doesn't hold."""
+    window = shadow_window(elements, UMBRA)
+    if window is None:
+        return 1.0
+    start, end = window
+    least, t = 1.0, start
+    while t <= end:
+        v = elements.at(t)
+        l1, l2 = v["l1"], v["l2"]
+        least = min(least, (l1 - abs(l2)) / (l1 + l2))
+        t += datetime.timedelta(minutes=1)
+    return least
+
+
+def penumbral_magnitudes(elements, step=PENUMBRAL_TRACK_STEP):
+    """The eclipse magnitudes (percent) of the penumbral track's lines and the penumbral
+    shadow's polygons: every step percent from the penumbra's outer edge (0) up to, but not
+    reaching, the umbra's edge (see umbral_edge_magnitude)."""
+    edge = umbral_edge_magnitude(elements)
+    return [percent for percent in range(0, 100, step) if percent / 100 < edge]
+
+
+def penumbral_step_km(elements, step=PENUMBRAL_TRACK_STEP):
+    """How far apart step percent of magnitude is across the penumbra at greatest eclipse (km,
+    on the fundamental plane, so at least that far on the ground), for the site to choose
+    how many lines and polygons to show at a given camera distance."""
+    v = elements.at(elements.greatest_eclipse_ut)
+    return round(step / 100 * (v["l1"] + v["l2"]) * _A_KM, 1)
+
+
+def _map_magnitudes(fn, elements, percents, *args):
+    """[fn(elements, percent, *args) for each percent], computed in parallel, one process per
+    CPU: each magnitude's contour is independent, and slow (tens of seconds) on its own. fn
+    must be a module-level function, so the worker processes can find it."""
+    workers = min(len(percents), os.cpu_count() or 1)
+    if workers <= 1:
+        return [fn(elements, percent, *args) for percent in percents]
+    with concurrent.futures.ProcessPoolExecutor(workers) as pool:
+        return list(pool.map(fn, *zip(*[(elements, percent, *args) for percent in percents])))
+
+
+def _penumbral_limits(elements, percent):
+    return shadow_limits(elements, Cone(percent / 100))
+
+
+def penumbral_track_czml(iso, elements, step=PENUMBRAL_TRACK_STEP, rgba=PENUMBRAL_TRACK_LIMIT_RGBA,
+                         tolerance=PENUMBRAL_TRACK_TOLERANCE):
+    """The penumbral track as a CZML document (a list of packets; no clock), or None if it has
+    no lines: the northern and southern limits (see shadow_limits) of every step percent of
+    eclipse magnitude below the umbra's edge (see umbral_edge_magnitude), from the penumbra's
+    outer edge (0%) in. Drawn like the umbral track's limits: polylines clamped to the
+    ground, with ids penumbral_track_m<percent>_<side>_line_<iso>, plus _<n> from the second
+    line on, where a limit is split.
+
+    Each line's properties give its magnitude (percent) and stepKm, how far apart the lines
+    are (on the fundamental plane, so at least that far on the ground), for the site to
+    choose how many to show at a given camera distance.
+    """
+    step_km = penumbral_step_km(elements, step)
+    packets = [{"id": "document", "version": CZML_VERSION, "name": "EclipseTracks.org %s penumbral track" % iso}]
+    percents = penumbral_magnitudes(elements, step)
+    for percent, limits in zip(percents, _map_magnitudes(_penumbral_limits, elements, percents)):
+        for side in ("north", "south"):
+            for n, line in enumerate(limits[side]):
+                degrees = []
+                for lon, lat in simplify(line, tolerance):
+                    degrees += [round(lon, 4), round(lat, 4), 0.0]
+                packets.append({
+                    "id": "penumbral_track_m%02d_%s_line_%s%s" % (percent, side, iso, "_%d" % (n + 1) if n else ""),
+                    "name": "Eclipse magnitude %d%% (%s limit)" % (percent, side),
+                    "properties": {"magnitude": percent, "stepKm": step_km},
+                    "polyline": {
+                        "show": True,
+                        "clampToGround": True,
+                        "width": 2,
+                        "material": {"solidColor": {"color": {"rgba": list(rgba)}}},
+                        "positions": {"cartographicDegrees": degrees},
+                    },
+                })
+    return packets if len(packets) > 1 else None
+
+
 # Compact encoding of a polygon whose vertices are sampled over time ("sampled polygon"),
 # expanded into CZML in the browser by src/lib/sampled_polygon.js. Plain CZML repeats every
 # sample's time for each vertex and carries a height that's always 0; this stores the times
@@ -693,11 +1010,6 @@ def _undeltas(deltas):
 # a coarser tolerance than the umbra's suffices (and makes its file about half the size).
 UMBRAL_TOLERANCE_KM = 0.5
 PENUMBRAL_TOLERANCE_KM = 5.0
-
-# Eclipse magnitudes of the penumbral shadow's polygons: its outer edge, then contours inside
-# it. They're drawn one over another in the same translucent color, so the shading deepens
-# toward the umbra in steps.
-PENUMBRAL_MAGNITUDES = (0.0, 0.25, 0.5, 0.75)
 
 # Triangle size Cesium tessellates the penumbral polygons into (radians; its default is 1
 # degree). Moving polygons are re-tessellated every frame and the penumbra is huge, so
@@ -758,19 +1070,31 @@ def umbral_shadow_compact(iso, elements, n_vertices=48, tolerance_km=UMBRAL_TOLE
     }, window
 
 
-def penumbral_shadow_compact(iso, elements, magnitudes=PENUMBRAL_MAGNITUDES, n_vertices=48,
+def _penumbral_contour(elements, percent, n_vertices, tolerance_km):
+    return _sampled_polygon(elements, Cone(percent / 100), n_vertices, tolerance_km)
+
+
+def penumbral_shadow_compact(iso, elements, step=PENUMBRAL_TRACK_STEP, n_vertices=48,
                              tolerance_km=PENUMBRAL_TOLERANCE_KM, rgba=PENUMBRAL_SHADOW_RGBA,
                              granularity=PENUMBRAL_GRANULARITY):
     """The penumbral shadow as a compact sampled polygon document (version 2, several
     polygons): one polygon per eclipse magnitude contour (see Cone) that reaches the Earth,
-    and the UTC (start, end) interval the outermost is shown; (None, None) if none does.
+    at the same magnitudes as the penumbral track's lines (see penumbral_magnitudes), and the
+    UTC (start, end) interval the outermost is shown; (None, None) if none does.
+
+    The polygons are drawn one over another in the same translucent color, so the shading
+    deepens toward the umbra in steps; like the track's lines, the site shows every polygon,
+    or every 2nd or 4th, as the camera's distance allows (and sets their opacity to suit), so
+    the document also gives stepKm (see penumbral_step_km).
 
     Magnitude 0 is the penumbra's outer edge; its polygon keeps the id penumbral_shadow_<iso>,
     and the contours inside it are penumbral_shadow_m<percent>_<iso>.
     """
     polygons, window = [], None
-    for m in magnitudes:
-        fields, w = _sampled_polygon(elements, Cone(m), n_vertices, tolerance_km)
+    percents = penumbral_magnitudes(elements, step)
+    contours = _map_magnitudes(_penumbral_contour, elements, percents, n_vertices, tolerance_km)
+    for percent, (fields, w) in zip(percents, contours):
+        m = percent / 100
         if fields is None:
             continue
         kind = "penumbral_shadow" if m == 0 else "penumbral_shadow_m%02d" % round(m * 100)
@@ -789,6 +1113,7 @@ def penumbral_shadow_compact(iso, elements, magnitudes=PENUMBRAL_MAGNITUDES, n_v
         "format": SAMPLED_POLYGON_FORMAT,
         "version": 2,
         "name": "EclipseTracks.org %s penumbral shadow" % iso,
+        "stepKm": penumbral_step_km(elements, step),
         "polygons": polygons,
     }, window
 

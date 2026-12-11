@@ -3,7 +3,12 @@
 
 import { GlobeFade } from './globe_fade.js';
 import { ManyTracks } from './many_tracks.js';
+import { PenumbralTrack } from './penumbral_track.js';
+import { UmbralTrack } from './umbral_track.js';
+import { MovingAreas } from './moving_areas.js';
+import { layerLoading } from './layers.svelte.js';
 import { expandSampledPolygon } from './sampled_polygon.js';
+import { bandHierarchy as band } from './shadow_band.js';
 import { loadTrackCzml } from './track_czml.js';
 import { viewerToHash, hashToViewer } from './url_state.js';
 
@@ -19,49 +24,117 @@ let viewer = null;
 let mode = 'event';
 let currentEvent = null;
 
-// Terrain: the world's, for an event, but the plain ellipsoid (flat terrain) in 'tracks' mode,
-// so tracks can be drawn on its surface, which is far faster than clamping many of them to
-// terrain, with nothing to hide them. World terrain loads once, asynchronously.
+// Terrain: an event is shown on the world's terrain (unless setTerrainEnabled(false): its
+// tracks and shadows are clamped to the ground, so they're drawn the same way on either, and
+// their data doesn't depend on it); 'tracks' mode always uses the plain ellipsoid (flat
+// terrain), so its many tracks can be drawn on its surface, with nothing to hide them, and
+// so does an event until world terrain has loaded. World terrain loads once,
+// asynchronously, the first time it's wanted (an event shown with it enabled). Swapping terrain drops the globe's tiles
+// until they reload, so the swap is faded (see fadeTo()).
 const flatTerrain = new Cesium.EllipsoidTerrainProvider();
-let worldTerrain = null;
+let worldTerrain = null; // once loaded
+let worldTerrainRequested = false;
+let terrainEnabled = true;
 
+// Show an event on the world's terrain, or not (flat terrain)
+export function setTerrainEnabled(enabled) {
+    terrainEnabled = enabled;
+    if (viewer) { applyTerrain(); }
+}
+
+// Load world terrain, if it's not loaded or loading
+function requestWorldTerrain() {
+    if (!worldTerrainRequested) {
+        worldTerrainRequested = true;
+        Cesium.createWorldTerrainAsync().then(terrain => {
+            worldTerrain = terrain;
+            if (viewer) { applyTerrain(); }
+        }).catch(err => {
+            worldTerrainRequested = false;
+            console.error('Unable to load world terrain: ' + err);
+        });
+    }
+}
+
+// Use the terrain wanted (for the mode, and whether it's enabled and loaded), fading the
+// swap if it changes
 function applyTerrain() {
-    const terrain = mode === 'tracks' || !worldTerrain ? flatTerrain : worldTerrain;
-    if (viewer.terrainProvider !== terrain) { viewer.terrainProvider = terrain; }
+    if (mode === 'event' && terrainEnabled) { requestWorldTerrain(); }
+    const terrain = mode === 'event' && terrainEnabled && worldTerrain ? worldTerrain : flatTerrain;
+    if (viewer.terrainProvider === terrain) { return; }
+    fadeTo(() => { viewer.terrainProvider = terrain; });
 }
 
 // In 'tracks' mode: the tracks shown (see many_tracks.js), kept (hidden) while an event is
 // shown, so coming back to them costs nothing. The track under the mouse is highlighted and
 // reported to onHoverTrack (its event's iso, or null when the mouse leaves it), and clicking
-// a track calls onSelectTrack with its event's iso. onBusyTracks hears whether tracks are
-// still being loaded or built (see updateBusy()).
+// a track calls onSelectTrack with its event's iso.
 let manyTracks = null;
 let onSelectTrack = null;
 let onHoverTrack = null;
-let onBusyTracks = null;
 let hoveredIso = null;
-let busy = false;
-let trackInput = null; // our mouse handler
-let defaultClick = null; // the viewer's own click action (selecting entities), while replaced
 
-// The event's layers: their data sources (when loaded into the viewer), and whether each is
-// shown. Visibility carries over from event to event.
+// Whether the globe is still loading or building what it's to show, in either mode (see
+// updateBusy()), and who hears when that changes: each mode sets its own
+let busy = false;
+let onBusy = null;
+let trackInput = null; // our mouse handler
+
+// The event's layers: what draws each (once loaded: an UmbralTrack, PenumbralTrack or, for
+// a shadow, MovingAreas), whether each is shown, and how to load it for the event, until
+// it's loaded. Visibility carries over from event to event (the penumbra's layers start
+// hidden: see layers.svelte.js). A layer is only loaded once it's first shown, so hidden
+// layers cost nothing to download.
 const layers = {
-    umbralTrack: { dataSource: null, visible: true },
-    umbralShadow: { dataSource: null, visible: true },
+    umbralTrack: { drawn: null, visible: true, load: null },
+    umbralShadow: { drawn: null, visible: true, load: null },
+    penumbralTrack: { drawn: null, visible: false, load: null },
+    penumbralShadow: { drawn: null, visible: false, load: null },
 };
+
+// The layers, bottom to top. Each is drawn clamped to the ground, in a primitive collection
+// of its own (set up by createGlobe()), and ground primitives are drawn (and picked, the top
+// one under the mouse) in the order of their collections: so each layer is wholly over the
+// ones before it, and every part of each can be pointed at where it shows.
+const LAYER_ORDER = ['penumbralTrack', 'penumbralShadow', 'umbralTrack', 'umbralShadow'];
+const groundLayers = {}; // layer name => its primitive collection
+
+// The shadow layers an event may have (compact sampled polygons: see sampled_polygon.js)
+const SHADOW_LAYERS = [
+    { name: 'penumbralShadow', label: 'penumbral shadow', has: 'has_penumbral_shadow', path: 'penumbral_shadow_path' },
+    { name: 'umbralShadow', label: 'umbral shadow', has: 'has_umbral_shadow', path: 'umbral_shadow_path' },
+];
 
 // Show or hide a layer (see `layers`), for this event and the ones after it
 export function setLayerVisible(name, visible) {
     const layer = layers[name];
     layer.visible = visible;
-    if (layer.dataSource) { layer.dataSource.show = visible && mode === 'event'; }
+    const holds = feature => features.get(feature)?.layer === name;
+    if (!visible && hoveredFeature && holds(hoveredFeature)) { setHoveredFeature(null); }
+    if (!visible && selected && holds(selected.entity)) { setSelectedFeature(null); }
+    if (visible && layer.load) {
+        const load = layer.load;
+        layer.load = null;
+        load();
+    }
+    showLayer(name);
 }
 
-function addLayer(name, dataSource) {
-    dataSource.show = layers[name].visible && mode === 'event';
-    layers[name].dataSource = dataSource;
-    viewer.dataSources.add(dataSource);
+// Load a layer for the event shown, now if it's shown, or else once it is
+function loadLayer(name, load) {
+    if (layers[name].visible) { load(); } else { layers[name].load = load; }
+}
+
+// Show or hide what draws a layer, as the layer's set to be in the mode
+function showLayer(name) {
+    const layer = layers[name];
+    if (layer.drawn) { layer.drawn.visible = layer.visible && mode === 'event'; }
+}
+
+// Set what draws a layer, once it's loaded, and show it (or not)
+function setDrawn(name, drawn) {
+    layers[name].drawn = drawn;
+    showLayer(name);
 }
 
 // Whether we've tried to load the view state from the hash. Only ever do this exactly
@@ -87,12 +160,17 @@ export function createGlobe(container) {
     viewer = new Cesium.Viewer(container, {
         imageryProviderViewModels: availableBaseLayers,
         selectedImageryProviderViewModel: defaultImageryProviderViewModel,
+        // Cesium's own entity selection isn't used: an event's features have tooltips and a
+        // selection of our own instead (see setHoveredFeature() and setSelectedFeature()),
+        // and clicking a track in 'tracks' mode opens its event
+        infoBox: false,
+        selectionIndicator: false,
     });
-    const created = viewer;
-    Cesium.createWorldTerrainAsync().then(terrain => {
-        worldTerrain = terrain;
-        if (viewer === created) { applyTerrain(); }
-    }).catch(err => console.error('Unable to load world terrain: ' + err));
+    // Clicking selects an event's feature (see setMode() for 'tracks' mode); double-clicking
+    // does nothing (Cesium's would have the camera follow the entity)
+    viewer.screenSpaceEventHandler.setInputAction(onEventClick, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+    viewer.screenSpaceEventHandler.removeInputAction(Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
+    viewer.terrainProvider = flatTerrain;
 
     // A new viewer has nothing loaded, whatever an earlier one had (development's hot
     // updates can replace the viewer)
@@ -107,6 +185,11 @@ export function createGlobe(container) {
     trackLineColors = {
         central: themeColor('--color-warning-500'),
         limit: themeColor('--color-error-500'),
+        penumbral: themeColor('--color-secondary-500'),
+    };
+    areaHighlights = {
+        track: themeColor('--color-warning-800'),
+        shadow: themeColor('--color-warning-500'),
     };
     manyTracks.visible = false;
 
@@ -117,20 +200,33 @@ export function createGlobe(container) {
     // edges of lines clamped to the ground (track lines): their shader cuts them off sharply.
     viewer.scene.postProcessStages.fxaa.enabled = true;
 
+    // The event's layers' collections, in order (see LAYER_ORDER)
+    const eventGround = viewer.scene.groundPrimitives.add(new Cesium.PrimitiveCollection());
+    for (const name of LAYER_ORDER) { groundLayers[name] = eventGround.add(new Cesium.PrimitiveCollection()); }
+
     // Update the hash on any complete move of the camera
     viewer.camera.moveEnd.addEventListener(onMoveEnd);
 
     busy = false;
     viewer.scene.postRender.addEventListener(updateBusy);
+    penumbra = null;
+    hoveredFeature = null;
+    selected = null;
+    lastSelectedPosition = null;
+    viewer.scene.postRender.addEventListener(updatePenumbralLevel);
+    viewer.scene.postRender.addEventListener(updateSelectedPosition);
 
     trackInput = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
-    trackInput.setInputAction(onTrackMouseMove, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
-    viewer.canvas.addEventListener('mouseleave', onTrackMouseLeave);
+    trackInput.setInputAction(onMouseMove, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+    viewer.canvas.addEventListener('mouseleave', onMouseLeave);
 
     return () => {
         trackInput.destroy();
         trackInput = null;
+        viewer.canvas.removeEventListener('mouseleave', onMouseLeave);
         hoveredIso = null;
+        hoveredFeature = null;
+        selected = null;
         cancelFade();
         globeFade.destroy();
         globeFade = null;
@@ -170,10 +266,18 @@ export function viewHash() {
 // things: they're only hidden (by applyModeLook()), so switching back costs nothing.
 function clearEvent() {
     viewer.camera.cancelFlight();
+    setHoveredFeature(null);
+    setSelectedFeature(null);
+    penumbra = null;
     pendingSetUp = null;
+    eventLoads.clear();
     viewer.dataSources.removeAll(true);
     currentEvent = null;
-    for (const layer of Object.values(layers)) { layer.dataSource = null; }
+    for (const layer of Object.values(layers)) {
+        layer.load = null;
+        layer.drawn?.destroy();
+        layer.drawn = null;
+    }
 }
 
 let resumeAnimating = false;
@@ -182,7 +286,7 @@ function setMode(next) {
     if (next === mode) { return; }
     mode = next;
     const timeless = mode === 'tracks';
-    fadeTo(applyModeLook);
+    applyModeLook();
     for (const widget of [viewer.animation, viewer.timeline]) {
         widget.container.style.visibility = timeless ? 'hidden' : 'visible';
     }
@@ -194,40 +298,36 @@ function setMode(next) {
         viewer.clock.shouldAnimate = resumeAnimating;
     }
 
-    // Clicking a track selects its event, in place of the viewer's own entity selection
-    // (and its info box)
+    // Clicking a track selects its event; clicking an event's feature selects the feature
     const input = viewer.screenSpaceEventHandler;
     const CLICK = Cesium.ScreenSpaceEventType.LEFT_CLICK;
     if (timeless) {
-        defaultClick = input.getInputAction(CLICK);
-        input.setInputAction(onTrackClick, CLICK);
-    } else if (defaultClick) {
-        input.setInputAction(defaultClick, CLICK);
-        defaultClick = null;
+        setHoveredFeature(null);
+        setSelectedFeature(null);
     }
+    input.setInputAction(timeless ? onTrackClick : onEventClick, CLICK);
     viewer.forceResize(); // so Cesium's credits move into the space they leave
 }
 
-// What changes the globe's look between modes: its lighting, terrain and the tracks shown.
-// Swapping terrain drops the globe's tiles until they reload, so fadeTo() hides the change.
+// What changes the globe's look between modes: its lighting, terrain (only if an event's
+// on world terrain: see applyTerrain()) and the tracks shown
 function applyModeLook() {
     const timeless = mode === 'tracks';
     viewer.scene.globe.enableLighting = !timeless;
     manyTracks.visible = timeless;
-    for (const layer of Object.values(layers)) {
-        if (layer.dataSource) { layer.dataSource.show = layer.visible && !timeless; }
-    }
+    for (const name of Object.keys(layers)) { showLayer(name); }
     applyTerrain();
 }
 
 // Fade the globe (and its atmosphere's glow, and what's drawn on it, but not the stars around
-// it: see globe_fade.js) out, then apply a change to it, then fade it back in once its tiles have loaded (or after FADE_WAIT_MS, whichever is
-// first; flying to an event keeps tiles loading). The first change, before anything has been
-// shown, and changes for anyone preferring reduced motion, apply at once.
+// it: see globe_fade.js) out, then apply a change to it (a change of terrain: see
+// applyTerrain()), then fade it back in once its tiles have loaded (or after FADE_WAIT_MS,
+// whichever is first; flying to an event keeps tiles loading). A change before anything has
+// been shown, and changes for anyone preferring reduced motion, apply at once.
 const FADE_OUT_MS = 100;
 const FADE_IN_MS = 100;
 const FADE_WAIT_MS = 1500;
-let looked = false; // whether a mode's look has been shown
+let looked = false; // whether anything has been shown
 let fade = null; // the fade under way: { timer, stopWaiting }
 let globeFade = null;
 
@@ -275,11 +375,19 @@ function cancelFade() {
 // replaces the one loaded: its layers load, its clock starts, and, with flyTo, the camera
 // flies to it; otherwise the camera stays where it is (as when it was picked from the tracks
 // on the globe), and the URL gets its hash once it's loaded. All of that waits, if the event
-// finishes loading while the tracks are shown, until it's shown again. Returns whether the
-// event was the one already loaded and set up (shown again as it was, so its view is the
-// URL's).
-export function showEvent(event, { flyTo = true } = {}) {
+// finishes loading while the tracks are shown, until it's shown again. The event's feature
+// under the mouse (see setHoveredFeature()) is highlighted and described to onHover (or null
+// when the mouse leaves it); the one clicked (see setSelectedFeature()) stays highlighted,
+// and is described to onSelect (or null when it's unselected), with where its tooltip
+// belongs on the page to onSelectedMove. Returns whether the event was the one already
+// loaded and set up (shown again as it was, so its view is the URL's).
+export function showEvent(event, { flyTo = true, onHover = null, onSelect = null, onSelectedMove = null, onBusy: onBusyChange = null } = {}) {
     if (!viewer) { return false; }
+    setOnBusy(onBusyChange);
+    applyTerrain(); // in case it's the first thing shown (already in 'event' mode)
+    onHoverFeature = onHover;
+    onSelectFeature = onSelect;
+    onSelectedFeatureMove = onSelectedMove;
     looked = true;
     setHovered(null);
     // Back to the event already loaded: just show it again, with the camera where it is
@@ -294,32 +402,33 @@ export function showEvent(event, { flyTo = true } = {}) {
     clearEvent();
     setMode('event');
     currentEvent = event;
+    // The penumbral track's lines and the penumbral shadow's polygons, shown by zoom level
+    if (event.has_penumbral_track || event.has_penumbral_shadow) {
+        penumbra = { stepKm: null, level: null, shadows: [] };
+    }
     // The hash the page was opened with is the first event's alone; if it's left before it
     // has loaded, the hash goes unused
     const hash = hasTriedToLoadUrlHash ? null : openingHash;
     hasTriedToLoadUrlHash = true;
 
     // Load the umbral track CZML into the viewer and set viewer camera/clock from hash if
-    // necessary. The umbral shadow (if any) is a separate, much larger compact document
-    // (see sampled_polygon.js) loaded independently, so the track can appear first on
-    // slow connections.
-    const trackDataSource = new Cesium.CzmlDataSource();
-    loadTrackCzml(event).then(czml => trackDataSource.load(czml).then(() => czml)).then(czml => {
+    // necessary. Each shadow (if any: see SHADOW_LAYERS) is a separate, much larger compact
+    // document (see sampled_polygon.js) loaded independently, so the track can appear first
+    // on slow connections.
+    // The track's document's clock (only its document packet: the track itself is drawn by
+    // addUmbralTrack()), for the viewer's clock to follow (see below)
+    const clockDataSource = new Cesium.CzmlDataSource();
+    viewer.dataSources.add(clockDataSource);
+    trackLoad(loadTrackCzml(event).then(czml => clockDataSource.load(czml.filter(packet => packet.id === 'document'))
+        .then(() => czml)), 'umbralTrack').then(czml => {
         // Ignore loads that finish after the user has moved on to another event
         if (currentEvent !== event) { return; }
-        for (const entity of trackDataSource.entities.values) {
-            if (!entity.polyline) { continue; }
-            entity.polyline.width = TRACK_LINE_WIDTH;
-            const central = entity.id.startsWith('track_central_line_');
-            entity.polyline.material = new Cesium.ColorMaterialProperty(
-                central ? trackLineColors.central : trackLineColors.limit
-            );
-        }
+        addUmbralTrack(czml);
         const setUp = () => {
             if (currentEvent !== event || mode !== 'event') { return; }
             // The event's clock, now: Cesium would copy it from the CZML on a later tick,
             // after the view's been recorded
-            trackDataSource.clock?.getValue(viewer.clock);
+            clockDataSource.clock?.getValue(viewer.clock);
             if (hash) {
                 urlLoadHashSucceeded = hashToViewer(viewer, hash);
                 // The hash sets the camera and clock
@@ -342,31 +451,366 @@ export function showEvent(event, { flyTo = true } = {}) {
     }).catch(err => {
         console.error('Unable to load umbral track for ' + event.iso + ': ' + err);
     });
-    addLayer('umbralTrack', trackDataSource);
 
-    if (event.has_umbral_shadow) {
-        const shadowDataSource = new Cesium.CzmlDataSource();
-        fetch(event.umbral_shadow_path).then(response => {
-            if (!response.ok) { throw new Error(response.url + ': ' + response.status); }
-            return response.json();
-        }).then(compact => {
-            if (currentEvent !== event) { return; }
-            return shadowDataSource.load(expandSampledPolygon(compact));
-        }).catch(err => {
-            console.warn('Unable to load umbral shadow for ' + event.iso + ': ' + err);
+    // The penumbra's limits (its track), where modeled: a plain CZML document, like the
+    // umbral track's but with no clock
+    if (event.has_penumbral_track) {
+        loadLayer('penumbralTrack', () => {
+            const czml = fetch(event.penumbral_track_path).then(response => {
+                if (!response.ok) { throw new Error(response.url + ': ' + response.status); }
+                return response.json();
+            });
+            // Its innermost bands go around the umbral track
+            trackLoad(Promise.all([czml, loadTrackCzml(event)]), 'penumbralTrack').then(([czml, umbral]) => {
+                if (currentEvent !== event) { return; }
+                addPenumbralTrack(czml, umbralFillOf(umbral));
+            }).catch(err => {
+                console.warn('Unable to load penumbral track for ' + event.iso + ': ' + err);
+            });
         });
-        addLayer('umbralShadow', shadowDataSource);
+    }
+
+    for (const shadow of SHADOW_LAYERS) {
+        if (!event[shadow.has]) { continue; }
+        loadLayer(shadow.name, () => {
+            const shadowDataSource = new Cesium.CzmlDataSource();
+            trackLoad(fetch(event[shadow.path]).then(response => {
+                if (!response.ok) { throw new Error(response.url + ': ' + response.status); }
+                return response.json();
+            }).then(compact => {
+                if (currentEvent !== event) { return; }
+                // Loaded, but not added to the viewer: the shadow's drawn by MovingAreas
+                return shadowDataSource.load(expandSampledPolygon(compact)).then(() => {
+                    if (currentEvent !== event) { return; }
+                    if (shadow.name === 'penumbralShadow') {
+                        addPenumbralShadows(shadowDataSource, compact.stepKm);
+                    } else {
+                        styleAreas(shadowDataSource, describeUmbra, areaHighlights.shadow, 'umbralShadow',
+                            SHADOW_HIGHLIGHT_ALPHA);
+                    }
+                    setDrawn(shadow.name, new MovingAreas(viewer.scene, groundLayers[shadow.name], shadowDataSource));
+                });
+            }), shadow.name).catch(err => {
+                console.warn('Unable to load ' + shadow.label + ' for ' + event.iso + ': ' + err);
+            });
+        });
     }
 
     // The viewer's clock follows the most recently added data source, but only the umbral
-    // track document defines a clock (covering the whole shadow), so track that one
-    viewer.clockTrackedDataSource = trackDataSource;
+    // track document defines a clock (covering every shadow), so track that one
+    viewer.clockTrackedDataSource = clockDataSource;
 }
 
-// The width of an event's track lines (its limits and central line), in pixels, and their
-// theme colours (set by createGlobe()), in place of the CZML's
+// The width of an event's track lines (the umbral track's limits and central line, and the
+// penumbral track's), in pixels, and their theme colours (set by createGlobe()), in place of
+// the CZML's. Lines are never highlighted themselves (changing one makes Cesium redraw it,
+// which is slow, and they're narrow targets anyway): each is part of a track's area, which
+// is (see umbral_track.js and penumbral_track.js).
 const TRACK_LINE_WIDTH = 3;
 let trackLineColors = null;
+// The colours an event's areas (the tracks' fills and the shadows) take, highlighted, in
+// place of their own (black), keeping their opacity: dark shades of the theme colours of the
+// tracks' lines, and a colour for every shadow
+let areaHighlights = null;
+
+// What the mouse can point at on an event (see setHoveredFeature()), by entity: the
+// feature's own entity (the one it's known by when hovered or selected: several entities
+// can be parts of one feature, as the umbral track's lines are of the track), its
+// description (a function, as some change with the view), how to highlight it, and, for
+// one that moves, a point that moves with it (a function of the time, giving a Cartesian3
+// or, while it's off the Earth, undefined), for its selected tooltip to follow. The
+// tracks aren't entities: the umbral track is known by its `feature`, and each of the
+// penumbral track's bands by itself, each with a `show` of its own. Every feature has its
+// layer's name (for hiding the layer to unhover and unselect them, and for featureAt()).
+// { entity, label: () => ({ text, glyph }) (see describeUmbra()), highlight: on => void,
+//   reference: (time => Cartesian3) | null,
+//   layer?: string }
+const features = new WeakMap();
+
+// An area's colour: its own, or its highlight's, at its own opacity (or, highlighted, at
+// its highlightAlpha, if it has one: the penumbral shadow's bands all highlight alike,
+// at SHADOW_HIGHLIGHT_ALPHA)
+function areaColor(area) {
+    return area.highlighted ? area.highlight.withAlpha(area.highlightAlpha ?? area.alpha)
+        : area.color.withAlpha(area.alpha);
+}
+
+// Make an area (a polygon) highlightable (see setHoveredFeature()): its colour, while
+// highlighted, becomes the given one, at the area's own opacity. Returns its state, whose
+// alpha may be changed (then applyAreaColor()).
+function styleArea(entity, label, highlight, layer) {
+    const color = entity.polygon.material?.color?.getValue(Cesium.JulianDate.now()) ?? Cesium.Color.BLACK;
+    const area = {
+        color: Cesium.Color.clone(color),
+        highlight,
+        alpha: color.alpha,
+        highlighted: false,
+        material: null,
+    };
+    area.material = new Cesium.ColorMaterialProperty(areaColor(area));
+    entity.polygon.material = area.material;
+    // A moving area's reference point: the middle of its outline (as the file gives it)
+    const outline = entity.polygon.hierarchy;
+    features.set(entity, {
+        entity,
+        label: typeof label === 'function' ? label : () => label,
+        highlight: on => {
+            area.highlighted = on;
+            applyAreaColor(area);
+        },
+        reference: outline.isConstant ? null : time => middle(outline.getValue(time)?.positions),
+        layer,
+    });
+    return area;
+}
+
+// The middle of some positions (on the ellipsoid), or undefined if there are none
+function middle(positions) {
+    if (!positions?.length) { return undefined; }
+    const sum = new Cesium.Cartesian3();
+    for (const p of positions) { Cesium.Cartesian3.add(sum, p, sum); }
+    return viewer.scene.globe.ellipsoid.scaleToGeodeticSurface(sum, sum);
+}
+
+function applyAreaColor(area) {
+    area.material.color = areaColor(area);
+}
+
+// The umbral track (see umbral_track.js), from its document: one feature, its fill and its
+// lines (to make it easier to point at), highlighted as its fill
+function addUmbralTrack(czml) {
+    const layer = layers.umbralTrack;
+    const track = new UmbralTrack(viewer.scene, groundLayers.umbralTrack, czml, {
+        highlight: areaHighlights.track,
+        limitColor: trackLineColors.limit,
+        centralColor: trackLineColors.central,
+        lineWidth: TRACK_LINE_WIDTH,
+    });
+    features.set(track.feature, {
+        entity: track.feature,
+        label: describeUmbra,
+        highlight: on => track.setHighlighted(on),
+        reference: null,
+        layer: 'umbralTrack',
+    });
+    setDrawn('umbralTrack', track);
+}
+
+// Every polygon of a data source, as an area (see styleArea())
+function styleAreas(dataSource, label, highlight, layer, highlightAlpha) {
+    for (const entity of dataSource.entities.values) {
+        if (entity.polygon) {
+            const area = styleArea(entity, label, highlight, layer);
+            if (highlightAlpha !== undefined) { area.highlightAlpha = highlightAlpha; }
+        }
+    }
+}
+
+// The penumbral track's lines (see the scraper's penumbral_track_czml()) and the penumbral
+// shadow's polygons (penumbral_shadow_compact()) mark every 5% of eclipse magnitude, but only
+// as many are shown as the view has room for: every one, every 2nd (10%) or every 4th (20%,
+// the fewest shown, however far away the camera is). Lines and polygons are shown at the
+// same magnitudes, so every polygon is edged by lines (as it moves) and every line edges a
+// polygon. They're kept at least MIN_LINE_GAP_PX apart, judged from how far apart (stepKm)
+// this event's 5% steps are, and how many metres a pixel covers where the camera looks (at
+// the middle of the view; oblique views squeeze lines closer than that, but this is near
+// enough). A finer level needs a little more room than it takes to stay at one, so they
+// don't flicker between levels at the threshold.
+//
+// The file's polygons are whole contours, nested. Each is shown as a band instead: its
+// contour with the next one shown inside it cut out as a hole, so bands don't overlap, and
+// highlighting one (or pointing at it) is just that band. The holes depend on the level, so
+// they're made here, on the fly, from the vertices the file already has (an inner contour's
+// vertices are both its own outline and its outer neighbour's hole): no bigger a file, and
+// little more work than before (the moving polygons are rebuilt whenever the time changes
+// anyway: see moving_areas.js; and a band has less area to fill than a whole contour).
+//
+// The bands deepen toward the umbra in steps. The opacity in the file is what each polygon
+// would add at the coarsest level (every 20%), stacked; each band gets the opacity of that
+// stack where it is, so the shading at any magnitude is the same at every level (but for
+// its steps).
+const PENUMBRAL_LEVELS = [5, 10, 20];
+const MIN_LINE_GAP_PX = 40;
+const LEVEL_HYSTERESIS = 1.2;
+const SHADOW_ALPHA_LEVEL = 20;
+// The penumbral track's bands (see penumbral_track.js): the penumbral shadow's black and
+// opacity
+const PENUMBRAL_TRACK_FILL_RGBA = [0, 0, 0, 32];
+// Every shadow area (the umbral shadow, and every penumbral band, the track's and the
+// shadow's) highlights alike: in the shadow highlight, at this opacity (a little under the
+// umbral shadow's own, 160/255: UMBRAL_SHADOW_RGBA in the scraper's common.py)
+const SHADOW_HIGHLIGHT_ALPHA = 0.5;
+// { stepKm, level, shadows: [{ entity, magnitude, area, alpha, contour, label }] (outermost
+// first) }, for an event with a penumbral track or shadow (set by showEvent()); the track
+// itself is the penumbralTrack layer's
+let penumbra = null;
+
+// The penumbral track (see penumbral_track.js), from its document and the umbral track's
+// fill outline (Cartesian3s, or null), at the level shown. Each band is a feature (known by
+// itself: see `features`).
+function addPenumbralTrack(czml, umbralFill) {
+    if (!penumbra) { return; }
+    const layer = layers.penumbralTrack;
+    const track = new PenumbralTrack(viewer.scene, groundLayers.penumbralTrack, czml, umbralFill, {
+        levels: PENUMBRAL_LEVELS,
+        lineColor: trackLineColors.penumbral,
+        lineWidth: TRACK_LINE_WIDTH,
+        fill: Cesium.Color.fromBytes(...PENUMBRAL_TRACK_FILL_RGBA),
+        highlight: areaHighlights.shadow.withAlpha(SHADOW_HIGHLIGHT_ALPHA),
+        alphaLevel: SHADOW_ALPHA_LEVEL,
+    });
+    for (const band of track.bands) {
+        features.set(band, {
+            entity: band,
+            label: () => describePenumbra(band.magnitude, band.upTo),
+            highlight: on => track.setHighlighted(band, on),
+            reference: null,
+            layer: 'penumbralTrack',
+        });
+    }
+    penumbra.stepKm ??= track.stepKm;
+    setDrawn('penumbralTrack', track);
+    penumbra.level = null; // to apply the level to it
+    updatePenumbralLevel();
+}
+
+// Feature descriptions, for their tooltips: { text, glyph } (glyph: EclipseGlyph's props).
+// Coverage is the eclipse's magnitude: how much of the Sun's diameter the Moon covers.
+
+// The umbra's coverage, as [least, greatest] percent (100 where it's total), from the
+// umbral track's Moon/Sun diameter ratio (see umbral_track.js), or null. Rounded down, so
+// it's only ever 100 where it's total (a hybrid's 0.997 is 99).
+function umbralCoverage() {
+    const ratio = layers.umbralTrack.drawn?.diameterRatio;
+    return ratio ? ratio.map(r => Math.min(100, Math.floor(r * 100))) : null;
+}
+
+// The umbral track's and shadow's: the event type's symbol, and the umbra's coverage (a
+// range for a hybrid eclipse, total in part; otherwise the greatest), on a line of its own
+function describeUmbra() {
+    const type = currentEvent?.type ?? null;
+    const coverage = umbralCoverage();
+    const [least, greatest] = coverage ?? [];
+    const percent = !coverage ? null : type === 'hybrid' && least !== greatest ? `${least}–${greatest}` : `${greatest}`;
+    // The umbra where it's total; the antumbra (the shadow past the umbra's tip) where the
+    // Moon's too small to cover the Sun
+    const shadow = { total: 'umbra', annular: 'antumbra', hybrid: 'antumbra/umbra' }[type];
+    const name = shadow ? `Central shadow (${shadow})` : 'Central shadow';
+    return {
+        text: percent ? `${name}\n${percent}% Coverage` : name,
+        glyph: type ? { type } : null,
+    };
+}
+
+// A penumbral band's (of the track or the shadow), from the magnitude (percent) of its outer
+// edge to its inner edge's (null for the innermost band: up to the umbra), with a partial
+// eclipse at its middle
+function describePenumbra(from, to) {
+    const upTo = to ?? umbralCoverage()?.[0] ?? null;
+    return {
+        text: `Partial shadow (penumbra)\n${upTo === null ? `${from}%+` : `${from}–${upTo}%`} Coverage`,
+        glyph: { magnitude: (from + (upTo ?? from)) / 200 },
+    };
+}
+
+// The umbral track's fill outline (Cartesian3s), from its document, or null
+function umbralFillOf(czml) {
+    const degrees = czml?.find(packet => packet.id?.startsWith('track_length_fill_'))
+        ?.polygon?.positions?.cartographicDegrees;
+    return degrees ? Cesium.Cartesian3.fromDegreesArrayHeights(degrees) : null;
+}
+
+function addPenumbralShadows(dataSource, stepKm) {
+    if (!penumbra) { return; }
+    for (const entity of dataSource.entities.values) {
+        if (!entity.polygon) { continue; }
+        const magnitude = Number(entity.id.match(/^penumbral_shadow_m(\d+)_/)?.[1] ?? 0);
+        // The band's description depends on the level (see showPenumbralBands())
+        const shadow = { entity, magnitude, contour: entity.polygon.hierarchy, upTo: null };
+        shadow.area = styleArea(entity, () => describePenumbra(shadow.magnitude, shadow.upTo),
+            areaHighlights.shadow, 'penumbralShadow');
+        shadow.alpha = shadow.area.alpha;
+        penumbra.shadows.push(shadow);
+    }
+    penumbra.shadows.sort((a, b) => a.magnitude - b.magnitude);
+    penumbra.stepKm ??= stepKm ?? null;
+    penumbra.level = null;
+    updatePenumbralLevel();
+}
+
+const scratchCenter = new Cesium.Cartesian2();
+const scratchTarget = new Cesium.Cartesian3();
+const scratchPixel = new Cesium.Cartesian2();
+
+function updatePenumbralLevel() {
+    if (!penumbra || mode !== 'event') { return; }
+    const current = penumbra.level;
+    let level = PENUMBRAL_LEVELS[PENUMBRAL_LEVELS.length - 1];
+    if (penumbra.stepKm) {
+        const scene = viewer.scene;
+        const camera = scene.camera;
+        const canvas = scene.canvas;
+        Cesium.Cartesian2.fromElements(canvas.clientWidth / 2, canvas.clientHeight / 2, scratchCenter);
+        const target = camera.pickEllipsoid(scratchCenter, scene.globe.ellipsoid, scratchTarget);
+        const distance = target ? Cesium.Cartesian3.distance(camera.positionWC, target)
+            : camera.positionCartographic.height;
+        const metresPerPixel = camera.frustum.getPixelDimensions(
+            scene.drawingBufferWidth, scene.drawingBufferHeight, distance, scene.pixelRatio, scratchPixel
+        ).x;
+        const stepPx = (penumbra.stepKm * 1000) / metresPerPixel;
+        level = PENUMBRAL_LEVELS.find(percent => {
+            const gapPx = (stepPx * percent) / PENUMBRAL_LEVELS[0];
+            return gapPx >= MIN_LINE_GAP_PX * (current && percent < current ? LEVEL_HYSTERESIS : 1);
+        }) ?? level;
+    }
+    if (level === current) { return; }
+    penumbra.level = level;
+    layers.penumbralTrack.drawn?.setLevel(level);
+    showPenumbralBands(level);
+    // Features no longer shown are no longer hovered or selected; bands shown may have
+    // changed, and their descriptions with them
+    if (selected && !selected.entity.show) {
+        setSelectedFeature(null);
+    } else if (selected) {
+        onSelectFeature?.(features.get(selected.entity).label());
+    }
+    if (hoveredFeature && !hoveredFeature.show) {
+        setHoveredFeature(null);
+    } else {
+        reportHovered();
+    }
+}
+
+// Show the penumbral shadow's contours at a level as bands (see above)
+function showPenumbralBands(level) {
+    const shown = penumbra.shadows.filter(shadow => shadow.magnitude % level === 0);
+    for (const shadow of penumbra.shadows) { shadow.entity.show = false; }
+    const alphas = shown.map(({ magnitude, alpha }) => 1 - (1 - alpha) ** ((magnitude + level) / SHADOW_ALPHA_LEVEL));
+    shown.forEach((shadow, i) => {
+        const inner = shown[i + 1];
+        const { entity, magnitude, area } = shadow;
+        entity.show = true;
+        entity.polygon.hierarchy = inner ? bandHierarchy(shadow.contour, inner.contour) : shadow.contour;
+        area.alpha = alphas[i];
+        area.highlightAlpha = SHADOW_HIGHLIGHT_ALPHA;
+        applyAreaColor(area);
+        shadow.upTo = inner?.magnitude ?? null;
+    });
+}
+
+// A polygon's hierarchy (a property of the time) for the band between two contours (their
+// hierarchy properties, from the file): the outer minus the inner (see shadow_band.js)
+// while the inner is on the Earth (a contour's vertices exist only then: Cesium leaves out
+// the rest), and just the outer otherwise
+function bandHierarchy(outer, inner) {
+    return new Cesium.CallbackProperty(time => {
+        const hierarchy = outer.getValue(time);
+        if (!(hierarchy?.positions.length >= 3)) { return undefined; }
+        const hole = inner.getValue(time)?.positions;
+        if (!(hole?.length >= 3)) { return hierarchy; }
+        return band(hierarchy.positions, hole, viewer.scene.globe.ellipsoid);
+    }, false);
+}
 
 // Where to fly to for an event: 10,000 km above the middle of its central line (from its
 // umbral track CZML)
@@ -381,11 +825,11 @@ function cameraPosition(czml) {
 // Show the tracks of all the given events at once, in place of anything else shown (in
 // 'tracks' mode). Called again with a new list, only what's shown changes: tracks are built
 // a century at a time, the first time any of them is wanted, and kept (see many_tracks.js).
-export function showTracks(events, { onSelect = null, onHover = null, onBusy = null } = {}) {
+export function showTracks(events, { onSelect = null, onHover = null, onBusy: onBusyChange = null } = {}) {
     if (!viewer) { return; }
     onSelectTrack = onSelect;
     onHoverTrack = onHover;
-    onBusyTracks = onBusy;
+    setOnBusy(onBusyChange);
     if (mode !== 'tracks') {
         // Leave the camera where it is, even mid-flight to the event
         viewer.camera.cancelFlight();
@@ -396,13 +840,66 @@ export function showTracks(events, { onSelect = null, onHover = null, onBusy = n
     manyTracks.show(events);
 }
 
-// Whether tracks are still being loaded or built. Checked after each frame; onBusyTracks
-// hears of changes.
+// Whether the globe is busy: in 'tracks' mode, whether tracks are still being loaded or
+// built; in 'event' mode, whether the event's layers shown are still being downloaded or
+// loaded (see eventLoads), or their geometry built (see pending()). Checked after each
+// frame; onBusy hears of changes. It only stops being busy after IDLE_FRAMES frames in a
+// row with nothing to do, as there can be a frame or two between one step and the next
+// (between a document loading and its geometry being started). Each of the event's layers
+// is tracked the same way, for its toggle (see layerLoading in layers.svelte.js): loading
+// while it's shown and its loads or geometry aren't done.
+const IDLE_FRAMES = 10;
+let idleFrames = 0;
+const layerIdleFrames = {};
 function updateBusy() {
-    const now = mode === 'tracks' && manyTracks.busy;
+    const working = mode === 'tracks' ? manyTracks.busy
+        : eventLoads.size > 0
+            || pending(viewer.scene.primitives) || pending(viewer.scene.groundPrimitives);
+    idleFrames = working ? 0 : idleFrames + 1;
+    for (const name of LAYER_ORDER) {
+        const loading = mode === 'event' && layers[name].visible
+            && ([...eventLoads.values()].includes(name) || pending(groundLayers[name]));
+        layerIdleFrames[name] = loading ? 0 : (layerIdleFrames[name] ?? 0) + 1;
+        const now = loading || (layerLoading[name] && layerIdleFrames[name] < IDLE_FRAMES);
+        if (now !== layerLoading[name]) { layerLoading[name] = now; }
+    }
+    const now = working || (busy && idleFrames < IDLE_FRAMES);
     if (now === busy) { return; }
     busy = now;
-    onBusyTracks?.(busy);
+    onBusy?.(busy);
+}
+
+// Hand who hears whether the globe is busy over to a mode, telling them where it stands
+function setOnBusy(listener) {
+    if (listener === onBusy) { return; }
+    onBusy = listener;
+    onBusy?.(busy);
+}
+
+// The event's loads under way (promise => the layer it's for: see trackLoad())
+const eventLoads = new Map();
+
+// Count a load toward the event, and its layer, being busy until it settles; returns it
+function trackLoad(promise, layer) {
+    eventLoads.set(promise, layer);
+    const done = () => eventLoads.delete(promise);
+    promise.then(done, done);
+    return promise;
+}
+
+// Whether a primitive (or any in a collection of them, as nested as they are, but not in a
+// hidden one: a hidden layer's) is still being built. Primitives built at once (the moving
+// shadows: see moving_areas.js) don't count.
+function pending(primitive) {
+    if (!primitive) { return false; }
+    if (primitive instanceof Cesium.PrimitiveCollection) {
+        if (!primitive.show) { return false; }
+        for (let i = 0; i < primitive.length; i++) {
+            if (pending(primitive.get(i))) { return true; }
+        }
+        return false;
+    }
+    return primitive.asynchronous !== false && primitive.ready === false;
 }
 
 // The iso of the track at a point on the screen, if any
@@ -411,24 +908,54 @@ function trackAt(position) {
     return manyTracks.pick(position);
 }
 
-// Picking renders the scene, so mouse moves are picked at most once per frame
+// The event's feature (by what it's known by: see `features`) at a point on the screen, if
+// any: whatever's drawn on top there (see LAYER_ORDER)
+function featureAt(position) {
+    if (mode !== 'event' || !position) { return null; }
+    return pickedFeature(viewer.scene.pick(position));
+}
+
+// The feature something picked belongs to (see featureAt()), if any
+function pickedFeature(picked) {
+    const band = layers.penumbralTrack.drawn?.bandAt(picked);
+    if (band) { return band; }
+    if (layers.umbralTrack.drawn?.owns(picked)) { return layers.umbralTrack.drawn.feature; }
+    const entity = picked?.id;
+    return entity instanceof Cesium.Entity ? features.get(entity)?.entity ?? null : null;
+}
+
+// Picking renders the scene, so mouse moves are picked at most once per frame: the track
+// under the mouse in 'tracks' mode, or the event's feature in 'event' mode
 let pendingMove = null;
-function onTrackMouseMove({ endPosition }) {
-    if (mode !== 'tracks') { return; }
+function onMouseMove({ endPosition }) {
     const scheduled = pendingMove !== null;
     pendingMove = Cesium.Cartesian2.clone(endPosition);
     if (scheduled) { return; }
     requestAnimationFrame(() => {
         const position = pendingMove;
         pendingMove = null;
-        if (viewer) { setHovered(trackAt(position)); }
+        if (!viewer) { return; }
+        if (mode === 'tracks') {
+            setHovered(trackAt(position));
+        } else {
+            setHoveredFeature(featureAt(position));
+        }
     });
 }
 
-// Leaving the globe (e.g. for the side panel) leaves any track
-function onTrackMouseLeave() {
+// Clicking an event's feature selects it, or, if it's selected already, unselects it;
+// clicking anywhere else unselects any
+function onEventClick({ position }) {
+    const entity = featureAt(position);
+    setSelectedFeature(entity && entity !== selected?.entity ? entity : null, position);
+}
+
+// Leaving the globe (e.g. for the side panel) leaves any track or feature
+function onMouseLeave() {
     pendingMove = null;
-    if (viewer && mode === 'tracks') { setHovered(null); }
+    if (!viewer) { return; }
+    setHovered(null);
+    setHoveredFeature(null);
 }
 
 function onTrackClick({ position }) {
@@ -443,6 +970,107 @@ function setHovered(iso) {
     manyTracks.highlight(iso);
     viewer.canvas.style.cursor = iso ? 'pointer' : '';
     onHoverTrack?.(iso);
+}
+
+// Highlight an event's feature (an entity: see `features`; null for none), and tell
+// onHoverFeature what it is
+let onHoverFeature = null;
+let hoveredFeature = null;
+function setHoveredFeature(entity) {
+    if (entity === hoveredFeature) { return; }
+    const previous = hoveredFeature;
+    hoveredFeature = entity;
+    if (previous) { applyHighlight(previous); }
+    if (entity) { applyHighlight(entity); }
+    viewer.canvas.style.cursor = entity ? 'pointer' : '';
+    reportHovered();
+}
+
+// The hovered feature's description, for its tooltip, unless it's the selected one (whose
+// own tooltip already says)
+function reportHovered() {
+    const shown = hoveredFeature && hoveredFeature !== selected?.entity;
+    onHoverFeature?.(shown ? features.get(hoveredFeature).label() : null);
+}
+
+// A feature is highlighted while it's hovered or selected (so up to two are at once)
+function applyHighlight(entity) {
+    features.get(entity)?.highlight(entity === hoveredFeature || entity === selected?.entity);
+}
+
+// Select an event's feature (an entity: see `features`; null for none), clicked at a point
+// on the screen: it stays highlighted, and its tooltip stays where it was clicked (on the
+// feature, so moving with it, and with the camera), until it's unselected. Only one is
+// selected at a time. onSelectFeature hears its description, and onSelectedFeatureMove
+// where its tooltip belongs (see updateSelectedPosition()).
+let onSelectFeature = null;
+let onSelectedFeatureMove = null;
+let selected = null; // { entity, anchor: (time => Cartesian3 | undefined) }
+let lastSelectedPosition = null;
+
+function setSelectedFeature(entity, position) {
+    const previous = selected?.entity ?? null;
+    if (entity === previous) { return; }
+    selected = entity ? { entity, anchor: anchorAt(entity, position) } : null;
+    if (previous) { applyHighlight(previous); }
+    if (entity) { applyHighlight(entity); }
+    onSelectFeature?.(entity ? features.get(entity).label() : null);
+    reportHovered();
+    updateSelectedPosition();
+}
+
+// Where on the Earth a point on the screen is: on the terrain, or failing that the ellipsoid
+function surfaceAt(position) {
+    const scene = viewer.scene;
+    const ray = scene.camera.getPickRay(position);
+    return (ray && scene.globe.pick(ray, scene)) ?? scene.camera.pickEllipsoid(position, scene.globe.ellipsoid);
+}
+
+// The point (a function of the time) a feature's tooltip is anchored to, clicked at a point
+// on the screen: that point, on a feature that doesn't move; on one that does, the same
+// place relative to it (to its reference point, in its local east/north/up frame)
+function anchorAt(entity, position) {
+    const point = position && surfaceAt(position);
+    if (!point) { return () => undefined; }
+    const reference = features.get(entity).reference;
+    const start = reference?.(viewer.clock.currentTime);
+    if (!start) { return () => point; }
+    const local = Cesium.Matrix4.multiplyByPoint(
+        Cesium.Matrix4.inverseTransformation(Cesium.Transforms.eastNorthUpToFixedFrame(start), new Cesium.Matrix4()),
+        point, new Cesium.Cartesian3()
+    );
+    const frame = new Cesium.Matrix4();
+    return time => {
+        const now = reference(time);
+        if (!now) { return undefined; }
+        Cesium.Transforms.eastNorthUpToFixedFrame(now, undefined, frame);
+        return Cesium.Matrix4.multiplyByPoint(frame, local, new Cesium.Cartesian3());
+    };
+}
+
+// After each frame (and on selecting): where the selected feature's tooltip belongs on the
+// page ({ x, y }, client pixels), or null while there's none or its anchor is hidden
+// (behind the Earth, or with the feature off it), told to onSelectedFeatureMove when it
+// changes
+function updateSelectedPosition() {
+    let position = null;
+    if (selected && mode === 'event') {
+        const scene = viewer.scene;
+        const point = selected.anchor(viewer.clock.currentTime);
+        const visible = point
+            && new Cesium.EllipsoidalOccluder(scene.globe.ellipsoid, scene.camera.positionWC).isPointVisible(point);
+        const onCanvas = visible && Cesium.SceneTransforms.worldToWindowCoordinates(scene, point);
+        if (onCanvas) {
+            const rect = viewer.canvas.getBoundingClientRect();
+            position = { x: rect.left + onCanvas.x, y: rect.top + onCanvas.y };
+        }
+    }
+    const last = lastSelectedPosition;
+    const same = position && last ? Math.abs(position.x - last.x) < 0.5 && Math.abs(position.y - last.y) < 0.5
+        : position === last;
+    if (same) { return; }
+    lastSelectedPosition = position;
+    onSelectedFeatureMove?.(position);
 }
 
 // A theme color (a CSS custom property, in any CSS color syntax) as a Cesium color: a canvas

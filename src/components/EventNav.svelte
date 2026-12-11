@@ -16,7 +16,7 @@
     {#each sides as { event, label, direction } (direction)}
         <button type="button" disabled={!event} onclick={() => eclipses.select(event.iso)}
                 aria-label={event ? `${label} event: ${event.date_string}, ${event.type}` : `No ${label.toLowerCase()} event`}
-                class="flex h-40 flex-col items-center justify-start gap-2 pt-4 text-surface-200
+                class="flex h-36 flex-col items-center justify-start gap-1 pt-3 text-surface-200
                        enabled:hover:bg-surface-900 disabled:opacity-40
                        {direction === 'next' ? 'border-l border-surface-800' : ''}">
             <span class="flex items-center gap-1.5 text-sm font-semibold">
@@ -35,7 +35,7 @@
             {#if event}
                 <!-- Keyed by event, so a map never shows a moment of the last event's track -->
                 {#key event.iso}
-                    <TrackMap id={event.iso} width={140} height={80} label="" />
+                    <TrackMap id={event.iso} width={140} height={70} label="" />
                 {/key}
                 <span class="text-sm text-surface-300">{event.date_string}</span>
             {/if}

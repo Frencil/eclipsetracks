@@ -29,6 +29,9 @@ UMBRAL_SHADOW_RGBA = [0, 0, 0, 160]
 # Same black, fainter: each of the penumbral shadow's nested polygons is drawn in it, so
 # they add up toward the umbra
 PENUMBRAL_SHADOW_RGBA = [0, 0, 0, 32]
+# The penumbra's limits: opaque, in the site theme's secondary-500 (which the site applies
+# itself, as it does its theme's colors to the umbral track's lines)
+PENUMBRAL_TRACK_LIMIT_RGBA = [110, 70, 150, 255]
 
 
 def solid(rgba):

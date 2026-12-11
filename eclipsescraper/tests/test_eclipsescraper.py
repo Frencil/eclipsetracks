@@ -23,6 +23,13 @@ def seed_cache(cache_dir, url, text):
 def read_fixture(name):
     return (FIXTURES / name).read_bytes().decode('utf-8', 'ignore')
 
+def without_properties(czml):
+    """A track's CZML without its track_properties packet (newer than the saved fixtures),
+    which must be there"""
+    assert any(p['id'].startswith('track_properties_') for p in czml)
+    return [p for p in czml if not p['id'].startswith('track_properties_')]
+
+
 class BaseClassesTestCase(unittest.TestCase):
 
     test_html = {}
@@ -103,7 +110,7 @@ Universal  Northern Limit      Southern Limit       Central Line     Diam.  Sun 
         self.assertEqual(test_track.json(), {'iso': '2015-03-20',
                                              'type': 'total',
                                              'regions': ['arctic', 'europe', 'north atlantic']})
-        self.assertEqual(normalize_czml(json.loads(test_track.czml().dumps())),
+        self.assertEqual(normalize_czml(without_properties(json.loads(test_track.czml().dumps()))),
                          normalize_czml(json.loads(self.expected_czml['20150320'])[:-1]))
 
     # Test the full scraping of the 2017-08-21 event (abbreviated).
@@ -117,7 +124,7 @@ Universal  Northern Limit      Southern Limit       Central Line     Diam.  Sun 
         test_track.loadFromRawHTML(test_html)
         self.assertEqual(test_track.data(), self.expected_track['20170821'])
 
-        self.assertEqual(normalize_czml(json.loads(test_track.czml().dumps())),
+        self.assertEqual(normalize_czml(without_properties(json.loads(test_track.czml().dumps()))),
                          normalize_czml(json.loads(self.expected_czml['20170821'])[:-1]))
 
         test_json = test_track.json()
@@ -150,6 +157,20 @@ Universal  Northern Limit      Southern Limit       Central Line     Diam.  Sun 
         czml = json.loads(track.czml().dumps())
         self.assertEqual(czml[0]['clock']['interval'], '2052-09-21T23:58:00Z/2052-09-22T00:02:00Z')
 
+    # With modeled lines, the track is drawn from them, its outline joined at each end
+    # through the central line's end
+    def test_czml_with_lines(self):
+        track = EclipseTrack(date(2027, 2, 6))
+        track.loadFromRawHTML(read_fixture('SE2027Feb06Apath.html'))
+        lines = {'north': [(0, 1), (10, 1)], 'central': [(-1, 0), (11, 0)], 'south': [(0, -1), (10, -1)]}
+        packets = {p['id']: p for p in json.loads(track.czml(lines=lines).dumps())}
+        self.assertEqual(packets['track_central_line_2027-02-06']['polyline']['positions']['cartographicDegrees'],
+                         [-1, 0, 0, 11, 0, 0])
+        self.assertEqual(packets['track_length_fill_2027-02-06']['polygon']['positions']['cartographicDegrees'],
+                         [0, 1, 0, 10, 1, 0, 11, 0, 0, 10, -1, 0, 0, -1, 0, -1, 0, 0])
+        # The Moon's apparent diameter over the Sun's along the track, least and greatest
+        self.assertEqual(packets['track_properties_2027-02-06']['properties'], {'diameterRatio': [0.914, 0.928]})
+
 
 class CommandLineTestCase(unittest.TestCase):
 
@@ -177,7 +198,8 @@ class CommandLineTestCase(unittest.TestCase):
             self.assertEqual(json.loads((tmp / '2015-03-20.umbral_track.czml').read_text())[0]['id'], 'document')
             self.assertFalse((tmp / '2015-03-20.umbral_shadow.json').exists())
 
-    # --tracks-only skips shadow generation but still flags the shadow and extends the clock
+    # --tracks-only skips shadow and penumbral track generation but still flags them and
+    # extends the clock
     def test_main_tracks_only(self):
         import tempfile
         from eclipsescraper.besselian import parse_beselm_html
@@ -194,6 +216,8 @@ class CommandLineTestCase(unittest.TestCase):
             entry = load_events_index(tmp / 'events.json')['2027-02-06']
             self.assertTrue(entry['umbral_shadow'])
             self.assertTrue(entry['penumbral_shadow'])
+            self.assertTrue(entry['penumbral_track'])
+            self.assertFalse((tmp / '2027-02-06.penumbral_track.czml').exists())
             # The clock covers the penumbra, which is on the Earth longer than the umbra
             doc = json.loads((tmp / '2027-02-06.umbral_track.czml').read_text())
             self.assertEqual(doc[0]['clock']['interval'], '2027-02-06T12:57:35Z/2027-02-06T19:01:38Z')
@@ -228,7 +252,7 @@ class CommandLineTestCase(unittest.TestCase):
             # Read back, entries match what was written (the bad flag only lives in events.txt)
             self.assertEqual(load_events_index(tmp / 'events.json')['2016-03-09'],
                              {'iso': '2016-03-09', 'type': 'total', 'regions': [], 'umbral_shadow': False,
-                              'penumbral_shadow': False})
+                              'penumbral_shadow': False, 'penumbral_track': False})
 
     # An event selected for a shadow fails without Besselian elements rather than silently
     # getting no shadow (and keeps any existing index entry)

@@ -6,28 +6,11 @@
     //     for each of the maps' projections (see lib/track_map/geometry.js)
     //   #eclipse-total, #eclipse-annular, #eclipse-hybrid: event type symbols, 100 x 100,
     //     drawn in the fill color of the <use> (and the hybrid's divider in its stroke color)
+    import { circle, corona } from '../../lib/eclipse_symbols.js';
     import { loadLandPaths } from '../../lib/track_map/data.js';
-
-    // The corona: separate triangular rays around where the Moon's disc is (no ring
-    // joining them: a ring of sunlight is what an annular eclipse has and a total one
-    // doesn't)
-    const RAYS = 12;
-    const corona = Array.from({ length: RAYS }, (_, i) => {
-        const a = (i * 2 * Math.PI) / RAYS;
-        const spread = Math.PI / RAYS / 1.7;
-        return 'M' + point(30, a - spread) + 'L' + point(47, a) + 'L' + point(30, a + spread) + 'Z';
-    }).join('');
-
-    function point(r, a) {
-        return (50 + r * Math.sin(a)).toFixed(1) + ' ' + (50 - r * Math.cos(a)).toFixed(1);
-    }
 
     // The ring of sunlight around the Moon in an annular eclipse, reaching the corona's rays
     const ring = circle(31) + circle(19);
-
-    function circle(r) {
-        return `M${50 - r} 50a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0Z`;
-    }
 </script>
 
 <svg width="0" height="0" class="absolute" aria-hidden="true">
