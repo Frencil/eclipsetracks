@@ -7,8 +7,10 @@ Scraping and generation are separate steps:
 """
 
 import argparse
+import concurrent.futures
 import datetime
 import json
+import os
 import sys
 import traceback
 from pathlib import Path
@@ -16,13 +18,23 @@ from pathlib import Path
 from .besselian import BesselianElements, beselm_url, parse_beselm_html
 from .common import DEFAULT_CACHE_DIR, DEFAULT_CZML_DIR, DEFAULT_ELEMENTS_FILE, download, read_cached, read_events
 from .outlines import write_outlines
-from .shadow import shadow_window, umbral_shadow_compact
+from .shadow import (PENUMBRA, UMBRA, pack_sampled_polygon, penumbral_shadow_compact, penumbral_track_czml,
+                     shadow_window, umbral_shadow_compact, umbral_track_lines)
 from .track import EclipseTrack
 
-# Events that get the Besselian-modeled umbral shadow.
+# Events that get the Besselian-modeled umbral shadow
 def has_umbral_shadow(iso):
-    # return "2020" <= iso[:4] <= "2029"
     return True
+
+
+# Events that get the Besselian-modeled penumbral shadow and track (its limits): every event
+# that gets the umbral shadow
+def has_penumbral_shadow(iso):
+    return has_umbral_shadow(iso)
+
+
+def has_penumbral_track(iso):
+    return has_umbral_shadow(iso)
 
 
 # Per-event output files in the czml directory. Each component is its own CZML document so
@@ -31,9 +43,36 @@ def umbral_track_path(czml_dir, iso):
     return czml_dir / (iso + ".umbral_track.czml")
 
 
-# The umbral shadow is a compact sampled polygon (JSON) that the site expands into CZML
+# Shadows are packed sampled polygons (see pack_sampled_polygon()) that the site expands
+# into CZML. Events not regenerated since still have them as JSON (compact sampled
+# polygons, version 1 or 2: legacy_shadow_path()), which the site still reads.
 def umbral_shadow_path(czml_dir, iso):
-    return czml_dir / (iso + ".umbral_shadow.json")
+    return czml_dir / (iso + ".umbral_shadow.bin")
+
+
+def penumbral_shadow_path(czml_dir, iso):
+    return czml_dir / (iso + ".penumbral_shadow.bin")
+
+
+def legacy_shadow_path(path):
+    return path.with_suffix(".json")
+
+
+def penumbral_track_path(czml_dir, iso):
+    return czml_dir / (iso + ".penumbral_track.czml")
+
+
+# Shadow components: (events.json key, whether an event has it, its file, its generator,
+# and the cone whose window it's shown for)
+SHADOWS = (
+    ("umbral_shadow", lambda iso: has_umbral_shadow(iso), umbral_shadow_path, umbral_shadow_compact, UMBRA),
+    ("penumbral_shadow", lambda iso: has_penumbral_shadow(iso), penumbral_shadow_path, penumbral_shadow_compact,
+     PENUMBRA),
+)
+
+# Flags an events.json entry can have (besides "bad"), in the order they're written.
+# "packed_shadows": its shadows are packed (.bin), not legacy JSON.
+INDEX_FLAGS = tuple(key for key, *_ in SHADOWS) + ("penumbral_track", "packed_shadows")
 
 
 # One index of every event for the site's navigation and filtering (and which components
@@ -43,15 +82,16 @@ def umbral_shadow_path(czml_dir, iso):
 #     {"regions": [<region name>, ...],
 #      "events": [[<iso>, <type>, [<region index>, ...], <flag>, ...], ...]}
 #
-# Regions are named once and referred to by index. Flags are "umbral_shadow" (the event has
-# a shadow file to load) and "bad" (the site hides the event).
+# Regions are named once and referred to by index. Flags are "umbral_shadow",
+# "penumbral_shadow" and "penumbral_track" (the event has that component's file to load) and
+# "bad" (the site hides the event).
 def events_index_path(czml_dir):
     return czml_dir / "events.json"
 
 
 def load_events_index(path):
-    """Existing index entries by iso, as {iso, type, regions, umbral_shadow} (empty
-    if there's no index yet). Reads the earlier format too: a list of such entries."""
+    """Existing index entries by iso, as {iso, type, regions, <shadow key>: bool, ...}
+    (empty if there's no index yet). Reads the earlier format too: a list of such entries."""
     if not path.exists():
         return {}
     index = json.loads(path.read_text())
@@ -61,7 +101,7 @@ def load_events_index(path):
     for iso, type_, regions, *flags in index["events"]:
         # (the bad flag isn't kept: it always comes from events.txt)
         entries[iso] = {"iso": iso, "type": type_, "regions": [index["regions"][r] for r in regions],
-                        "umbral_shadow": "umbral_shadow" in flags}
+                        **{key: key in flags for key in INDEX_FLAGS}}
     return entries
 
 
@@ -81,7 +121,7 @@ def write_events_index(path, all_events, entries):
     regions = sorted({region for entry, _bad in listed for region in entry.get("regions", [])})
     rows = []
     for entry, bad in listed:
-        flags = (["umbral_shadow"] if entry.get("umbral_shadow") else []) + (["bad"] if bad else [])
+        flags = [key for key in INDEX_FLAGS if entry.get(key)] + (["bad"] if bad else [])
         rows.append(json.dumps([entry["iso"], entry["type"], [regions.index(r) for r in entry.get("regions", [])], *flags]))
     # One event per line keeps diffs readable
     path.write_text('{"regions": ' + json.dumps(regions) + ',\n"events": [\n' + ",\n".join(rows) + "\n]}\n")
@@ -139,41 +179,98 @@ def cmd_elements(args, events):
     return errors
 
 
+def _track_lines(elements):
+    """An umbral track's modeled lines (see umbral_track_lines()), or the exception raised"""
+    try:
+        return umbral_track_lines(BesselianElements(elements))
+    except Exception as e:
+        return e
+
+
+def _modeled_track_lines(events, all_elements):
+    """Every event's modeled umbral track lines (or None, where it has no Besselian elements
+    or the model gives no whole track; or the exception raised), by iso: a few seconds an
+    event, so worked out in parallel"""
+    isos = [iso for iso, _url, _flags in events if iso in all_elements]
+    if len(isos) > 1:
+        with concurrent.futures.ProcessPoolExecutor(max_workers=min(len(isos), os.cpu_count() or 1)) as pool:
+            results = list(pool.map(_track_lines, [all_elements[iso] for iso in isos]))
+    else:
+        results = [_track_lines(all_elements[iso]) for iso in isos]
+    return dict(zip(isos, results))
+
+
 def cmd_czml(args, events):
     """Generate CZML/JSON for events from cached path tables and the elements file: the
-    umbral track, and the umbral shadow (unless --tracks-only, which keeps existing shadow
-    files)."""
+    umbral track, and the penumbral track and the umbral and penumbral shadows (unless
+    --tracks-only, which keeps their existing files)."""
     all_elements = load_elements(args.elements_file)
     index_file = events_index_path(args.czml_dir)
     index = load_events_index(index_file)
+    modeled = _modeled_track_lines(events, all_elements)
 
     def generate(iso, url):
         track = EclipseTrack(datetime.date.fromisoformat(iso))
         track.loadFromCache(url, args.cache_dir)
 
         written = []
-        window = None
-        shadow_file = umbral_shadow_path(args.czml_dir, iso)
-        if has_umbral_shadow(iso):
+        windows = []  # of every shadow, for the track's clock
+        flags = {}
+        packed = True  # every shadow it has is packed
+        for key, has_shadow, path, generate_shadow, cone in SHADOWS:
+            window = None
+            shadow_file = path(args.czml_dir, iso)
+            legacy_file = legacy_shadow_path(shadow_file)
+            if has_shadow(iso):
+                if iso not in all_elements:
+                    raise Exception("No Besselian elements for %s; run `eclipsescraper elements %s`" % (iso, iso))
+                elements = BesselianElements(all_elements[iso])
+                if args.tracks_only:
+                    window = shadow_window(elements, cone)
+                else:
+                    compact, window = generate_shadow(iso, elements)
+                    if compact is not None:
+                        shadow_file.write_bytes(pack_sampled_polygon(compact))
+                        written.append(shadow_file.name)
+                        if legacy_file.exists():
+                            legacy_file.unlink()
+            for file in (shadow_file, legacy_file):
+                if window is None and file.exists():
+                    file.unlink()
+                    print("Removed " + file.name)
+            if window is not None:
+                windows.append(window)
+                packed = packed and shadow_file.exists()
+            flags[key] = window is not None
+
+        # The penumbral track (limits of the penumbra's magnitudes): slow like the shadows, so
+        # --tracks-only keeps the existing file
+        penumbral_file = penumbral_track_path(args.czml_dir, iso)
+        has_track = has_penumbral_track(iso)
+        if has_track and not args.tracks_only:
             if iso not in all_elements:
                 raise Exception("No Besselian elements for %s; run `eclipsescraper elements %s`" % (iso, iso))
-            elements = BesselianElements(all_elements[iso])
-            if args.tracks_only:
-                window = shadow_window(elements)
-            else:
-                compact, window = umbral_shadow_compact(iso, elements)
-                if compact is not None:
-                    shadow_file.write_text(json.dumps(compact, separators=(",", ":")))
-                    written.append(shadow_file.name)
-        if window is None and shadow_file.exists():
-            shadow_file.unlink()
-            print("Removed " + shadow_file.name)
+            penumbral_track = penumbral_track_czml(iso, BesselianElements(all_elements[iso]))
+            has_track = penumbral_track is not None
+            if has_track:
+                penumbral_file.write_text(json.dumps(penumbral_track, separators=(",", ":")))
+                written.append(penumbral_file.name)
+        if not has_track and penumbral_file.exists():
+            penumbral_file.unlink()
+            print("Removed " + penumbral_file.name)
+        flags["penumbral_track"] = has_track
+        flags["packed_shadows"] = packed and (flags["umbral_shadow"] or flags["penumbral_shadow"])
 
-        # The track's clock covers the shadow, since the shadow document has no clock
+        # The track's clock covers the shadows, since their documents have no clock
+        clock = (min(w[0] for w in windows), max(w[1] for w in windows)) if windows else None
         track_file = umbral_track_path(args.czml_dir, iso)
-        track_file.write_text(track.czml(extra_interval=window).dumps())
+        # Its lines run on to its ends where they're modeled; otherwise they're the path table's
+        lines = modeled.get(iso)
+        if isinstance(lines, Exception):
+            raise lines
+        track_file.write_text(track.czml(extra_interval=clock, lines=lines).dumps())
         # The index entry tells the site which component documents to load
-        index[iso] = {**track.json(), "umbral_shadow": window is not None}
+        index[iso] = {**track.json(), **flags}
         print("Wrote " + ", ".join([track_file.name] + written))
 
     errors = _each(events, generate)
@@ -215,7 +312,7 @@ def main(argv=None):
                            help="Seconds to wait before each download (default: %(default)s)")
         if name == "czml":
             p.add_argument("--tracks-only", action="store_true",
-                           help="Skip (slow) umbral shadow generation, keeping existing shadow files")
+                           help="Skip (slow) shadow and penumbral track generation, keeping existing files")
     args = parser.parse_args(argv)
 
     events = [e for e in read_events(args.czml_dir / "events.txt") if not args.isos or e[0] in args.isos]

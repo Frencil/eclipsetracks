@@ -1,6 +1,6 @@
 // Many events' tracks on the globe at once (the globe's 'tracks' mode: see globe.js), drawn
 // from their low-fidelity outlines (lib/outlines.js) as semi-transparent fills on the
-// surface (of flat terrain: the globe switches to it in this mode).
+// surface (of flat terrain: the globe always uses it in this mode).
 //
 // Built for thousands of tracks. Each century's tracks are one primitive, built once (on
 // Cesium's workers) the first time any of them is wanted, holding every track of that

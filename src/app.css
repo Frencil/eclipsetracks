@@ -35,3 +35,40 @@
         height: revert;
     }
 }
+
+/* Restyling Cesium's widgets: outside any layer, as Cesium's own styles are (a layered
+   style loses to them whatever its specificity), and more specific than them.
+
+   Cesium's credits, at the globe's right edge (beside its fullscreen button, or above it
+   and the timeline while the event's clock's controls are shown: see ClockControls.svelte),
+   never reaching past the clock's block at the left. App sets where (Cesium sets their place
+   itself, inline). */
+.cesium-viewer .cesium-viewer-bottom {
+    left: auto !important;
+    right: var(--credits-right, 0px) !important;
+    bottom: var(--credits-bottom, 0px) !important;
+    max-width: calc(100% - var(--credits-left, 0px) - var(--credits-right, 0px));
+    text-align: right;
+}
+
+/* Cesium's fullscreen button, in the corner, as tall as the clock's timeline beside it
+   (App sets --clock-bar) and styled to match it */
+.cesium-viewer .cesium-viewer-fullscreenContainer {
+    width: var(--clock-bar, 29px);
+    height: var(--clock-bar, 29px);
+}
+.cesium-viewer .cesium-button.cesium-fullscreenButton {
+    border: 0;
+    border-top: 1px solid var(--color-surface-800);
+    border-left: 1px solid var(--color-surface-800);
+    background: var(--color-surface-950);
+    color: var(--color-surface-200);
+    fill: var(--color-surface-200);
+    box-shadow: none;
+}
+.cesium-viewer .cesium-button.cesium-fullscreenButton:hover {
+    background: var(--color-surface-800);
+    color: var(--color-surface-50);
+    fill: var(--color-surface-50);
+    box-shadow: none;
+}
