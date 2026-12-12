@@ -210,9 +210,10 @@ class EclipseTrack:
     def CentralLon(self, row):
         return self.parseLatLon(row[11],row[12])
 
+    # Missing ("-"), or 0.000 where NASA has none to give (as in 2044-02-28's limits rows)
     def MSDiamRatio(self, row):
         try:
-            return float(row[13])
+            return float(row[13]) or None
         except ValueError:
             return None
 
@@ -312,10 +313,12 @@ class EclipseTrack:
     # umbral shadow (a separate CZML document with no clock) is on the Earth.
     #
     # The track's lines are the path table's, unless `lines` gives the modeled ones
-    # (shadow.umbral_track_lines(): {"north", "central", "south"} lists of (lon, lat)), which
-    # run on to the track's ends. Its outline (the fill) is the northern limit, then the
-    # southern one back, joined at each end: through the central line's end, where modeled
-    # (which is on the curve the track ends at), or straight across, from the path table.
+    # (shadow.umbral_track_lines(): {"north", "central", "south", "start", "end"} lists of
+    # (lon, lat)), which outline everywhere the umbra touches. Its outline (the fill) is the
+    # northern limit, the end, then the southern limit back, and the start: points joining
+    # the limits' ends, if any (the modeled limits meet at their ends, so there are none,
+    # and the points they share aren't repeated); from the path table, straight across.
+    # The central line is left out if there's none (a non-central eclipse's).
     def czml(self, extra_interval=None, lines=None):
 
         iso = self.date.isoformat()
@@ -335,13 +338,19 @@ class EclipseTrack:
                      for side in ('north', 'central', 'south')}
             caps = ([], [])
         else:
-            caps = ([lines['central'][-1]], [lines['central'][0]])
+            caps = (list(lines['end']), list(lines['start']))
         north_polyline_degrees = degrees(lines['north'])
         central_polyline_degrees = degrees(lines['central'])
         south_polyline_degrees = degrees(lines['south'])
 
-        # Generate a list of positions representing the track as an enclosed polygon
-        track_polygon_positions = degrees(lines['north'] + caps[0] + lines['south'][::-1] + caps[1])
+        # Generate a list of positions representing the track as an enclosed polygon, without
+        # repeating points the limits share at their ends
+        back = lines['south'][::-1]
+        if not caps[0] and back and back[0] == lines['north'][-1]:
+            back = back[1:]
+        if not caps[1] and back and back[-1] == lines['north'][0]:
+            back = back[:-1]
+        track_polygon_positions = degrees(lines['north'] + caps[0] + back + caps[1])
 
         packets = [
             Packet(
@@ -380,6 +389,8 @@ class EclipseTrack:
             ("track_central_line", central_polyline_degrees, TRACK_CENTRAL_RGBA),
             ("track_south_line", south_polyline_degrees, TRACK_LIMIT_RGBA),
         ):
+            if len(degrees) < 6:  # under two points: no line
+                continue
             packets.append(
                 Packet(
                     id="%s_%s" % (line_id, iso),

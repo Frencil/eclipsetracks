@@ -934,9 +934,10 @@ function bandHierarchy(outer, inner) {
 }
 
 // Where to fly to for an event: 10,000 km above the middle of its central line (from its
-// umbral track CZML)
+// umbral track CZML), or, for a non-central eclipse, which has none, of its northern limit
 function cameraPosition(czml) {
-    const packet = czml.find(p => p.id?.startsWith('track_central_line_'));
+    const packet = czml.find(p => p.id?.startsWith('track_central_line_'))
+        ?? czml.find(p => p.id?.startsWith('track_north_line_'));
     const degrees = packet.polyline.positions.cartographicDegrees;
     const points = degrees.length / 3;
     const middle = Math.min(Math.round(points / 2), points - 1) * 3;

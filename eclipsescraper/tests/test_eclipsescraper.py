@@ -162,7 +162,8 @@ Universal  Northern Limit      Southern Limit       Central Line     Diam.  Sun 
     def test_czml_with_lines(self):
         track = EclipseTrack(date(2027, 2, 6))
         track.loadFromRawHTML(read_fixture('SE2027Feb06Apath.html'))
-        lines = {'north': [(0, 1), (10, 1)], 'central': [(-1, 0), (11, 0)], 'south': [(0, -1), (10, -1)]}
+        lines = {'north': [(0, 1), (10, 1)], 'central': [(-1, 0), (11, 0)], 'south': [(0, -1), (10, -1)],
+                 'start': [(-1, 0)], 'end': [(11, 0)]}
         packets = {p['id']: p for p in json.loads(track.czml(lines=lines).dumps())}
         self.assertEqual(packets['track_central_line_2027-02-06']['polyline']['positions']['cartographicDegrees'],
                          [-1, 0, 0, 11, 0, 0])
@@ -170,6 +171,19 @@ Universal  Northern Limit      Southern Limit       Central Line     Diam.  Sun 
                          [0, 1, 0, 10, 1, 0, 11, 0, 0, 10, -1, 0, 0, -1, 0, -1, 0, 0])
         # The Moon's apparent diameter over the Sun's along the track, least and greatest
         self.assertEqual(packets['track_properties_2027-02-06']['properties'], {'diameterRatio': [0.914, 0.928]})
+
+    # Where the limits meet at their ends (outlining the area the umbra sweeps), the outline
+    # doesn't repeat those points; and with no central line (a non-central eclipse) there's
+    # no central line packet
+    def test_czml_with_swept_lines(self):
+        track = EclipseTrack(date(2027, 2, 6))
+        track.loadFromRawHTML(read_fixture('SE2027Feb06Apath.html'))
+        lines = {'north': [(0, 0), (5, 1), (10, 0)], 'central': [], 'south': [(0, 0), (5, -1), (10, 0)],
+                 'start': [], 'end': []}
+        packets = {p['id']: p for p in json.loads(track.czml(lines=lines).dumps())}
+        self.assertNotIn('track_central_line_2027-02-06', packets)
+        self.assertEqual(packets['track_length_fill_2027-02-06']['polygon']['positions']['cartographicDegrees'],
+                         [0, 0, 0, 5, 1, 0, 10, 0, 0, 5, -1, 0])
 
 
 class CommandLineTestCase(unittest.TestCase):

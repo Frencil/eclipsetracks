@@ -23,7 +23,11 @@
 // umbral track, and the lines edge them exactly. Each band is made in pieces along its
 // length (see strips.js), as Cesium can't fill shapes as long as most of them in one. Each side's band is a band of its own (so
 // pointing at the northern 40–50% band highlights only it); the innermost is one band, all
-// the way round the umbral track. Bands deepen toward the umbra (see globe.js), but every
+// the way round the umbral track. Where the innermost line's limits aren't one of each (one
+// missing, as where the penumbra covers a pole or runs along the sunrise or sunset line, or
+// broken), the document has the area that magnitude sweeps instead (the scraper's
+// penumbral_track_czml()), outlined by its two sides, and the innermost band is that, with
+// the umbral track's fill cut out alike. Bands deepen toward the umbra (see globe.js), but every
 // band highlights alike, in the highlight colour (at its own opacity), so even the faintest
 // stand out highlighted. (Where a limit is broken into several lines, only its
 // longest is used for bands.)
@@ -59,8 +63,17 @@ export class PenumbralTrack {
         scene.preRender.addEventListener(this.#update, this);
 
         const limits = new Map(); // magnitude => { north: positions, south: positions }
+        const areas = new Map(); // magnitude => { north: positions, south: positions }
         const lineInstances = [];
         for (const packet of czml) {
+            const area = packet.properties?.area;
+            if (area?.north && area?.south) {
+                areas.set(packet.properties.magnitude, {
+                    north: Cesium.Cartesian3.fromDegreesArrayHeights(area.north),
+                    south: Cesium.Cartesian3.fromDegreesArrayHeights(area.south),
+                });
+                continue;
+            }
             const degrees = packet.polyline?.positions?.cartographicDegrees;
             const magnitude = packet.properties?.magnitude;
             const side = packet.id?.match(/_(north|south)_line_/)?.[1];
@@ -83,6 +96,10 @@ export class PenumbralTrack {
             }));
         }
         this.stepKm ??= null;
+        // A magnitude with an area but no lines still has its band
+        for (const magnitude of areas.keys()) {
+            if (!limits.has(magnitude)) { limits.set(magnitude, {}); }
+        }
 
         const ellipsoid = scene.globe.ellipsoid;
         const umbra = umbralFill && densify(umbralFill, 200, ellipsoid);
@@ -108,7 +125,10 @@ export class PenumbralTrack {
                     });
                 };
                 if (inner === undefined) {
-                    const pieces = outer.north && outer.south ? stripPieces(outer.north, outer.south, { ellipsoid }) : [];
+                    // The area between the limits, or, where the document has it, the area
+                    // swept (where they aren't one of each)
+                    const area = areas.get(magnitude) ?? outer;
+                    const pieces = area.north && area.south ? stripPieces(area.north, area.south, { ellipsoid }) : [];
                     addBand(null, magnitude, null, pieces.flatMap(piece => (umbra
                         ? cutHierarchies(piece, umbra, ellipsoid) : [new Cesium.PolygonHierarchy(piece)])));
                     return;

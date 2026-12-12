@@ -5,10 +5,10 @@ import unittest
 
 from eclipsescraper import BesselianElements, EclipseTrack, beselm_url, parse_beselm_html
 from eclipsescraper.shadow import (
-    PENUMBRA, WGS84_A, Cone, ShadowSnapshot, _margin, axis_point, central_interval, shadow_boundary,
+    PENUMBRA, UMBRA, WGS84_A, Cone, ShadowSnapshot, _margin, axis_point, central_interval, shadow_boundary,
     shadow_interval, shadow_limits, shadow_outline, adaptive_samples, expand_sampled_polygon,
     pack_sampled_polygon, unpack_sampled_polygon, _decimate,
-    penumbral_shadow_compact, penumbral_track_czml, shadow_window, umbral_edge_magnitude,
+    penumbral_area_magnitudes, penumbral_shadow_compact, penumbral_track_czml, shadow_window, umbral_edge_magnitude,
     umbral_shadow_compact, umbral_track_lines,
 )
 from eclipsescraper.common import DEFAULT_ELEMENTS_FILE
@@ -428,6 +428,12 @@ class PenumbralTrackTestCase(unittest.TestCase):
 
     # An annular eclipse's annulus leaves the Sun's edge showing, so its umbra takes over
     # below magnitude 100%: here at about 91%
+    # The site's innermost band at each level (every 5%, 10% or 20%) starts at that level's
+    # innermost line
+    def test_area_magnitudes(self):
+        self.assertEqual(penumbral_area_magnitudes(list(range(0, 100, 5))), [80, 90, 95])
+        self.assertEqual(penumbral_area_magnitudes(list(range(0, 95, 5))), [80, 90])
+
     def test_umbral_edge_magnitude(self):
         self.assertAlmostEqual(umbral_edge_magnitude(self.elements), 0.914, places=3)
 
@@ -500,22 +506,93 @@ class UmbralTrackLinesTestCase(unittest.TestCase):
             self.assertGreater(km(self.lines[side][0], table[0][:2]), 300, side)
             self.assertGreater(km(self.lines[side][-1], table[-1][:2]), 300, side)
 
-    # At each end, the central line ends between the limits' ends, closing the track's outline
+    # The two sides meet at their ends, where the umbra first and last touches the Earth, and
+    # the central line's ends are between them
     def test_ends_meet(self):
+        north, central, south = (self.lines[side] for side in ('north', 'central', 'south'))
+        self.assertEqual(north[0], south[0])
+        self.assertEqual(north[-1], south[-1])
         for i in (0, -1):
-            north, central, south = (self.lines[side][i] for side in ('north', 'central', 'south'))
-            self.assertLess(km(north, central) + km(central, south), 1.5 * km(north, south))
+            self.assertLess(km(central[i], north[i]), 200)
+
+    # Everywhere the umbra touches is in the track, its ends included, where the umbra hangs
+    # off the Earth's edge along the sunrise or sunset line (to within the lines'
+    # simplification, ~1 km)
+    def test_contains_umbra(self):
+        assert_contains_umbra(self, self.elements, self.lines)
 
     # A total eclipse's umbra is past its cone's apex at the Earth, which once swapped its
     # limits: 2024-04-08's track runs northeast, so its northern limit is the northwestern one
     def test_total_eclipse_sides(self):
         elements = json.loads(DEFAULT_ELEMENTS_FILE.read_text())['2024-04-08']
         lines = umbral_track_lines(BesselianElements(elements))
-        north, south = lines['north'], lines['south']
-        self.assertGreater(north[len(north) // 2][1], south[len(south) // 2][1])
+        middle = lines['central'][len(lines['central']) // 2]
+        north, south = (min(lines[side], key=lambda p: km(p, middle)) for side in ('north', 'south'))
+        self.assertGreater(north[1], south[1])
 
-    # A hybrid eclipse's limits meet where it turns between annular and total, breaking them
-    # there: joined, 1987-03-29's track is whole
+    # 2044-02-28's umbra runs along the sunset line near Antarctica, so it has no southern
+    # limit, and its track is bounded by where it meets that line instead: still everywhere
+    # it touches
+    def test_no_southern_limit(self):
+        elements = BesselianElements(json.loads(DEFAULT_ELEMENTS_FILE.read_text())['2044-02-28'])
+        self.assertEqual(shadow_limits(elements, UMBRA)['south'], [])
+        assert_contains_umbra(self, elements, umbral_track_lines(elements))
+
+    # Where a hybrid eclipse turns between annular and total, its umbra narrows to nothing,
+    # and the track's outline, traced in pieces either side, runs along the central line
+    # between them: 1987-03-29's is still everywhere its umbra touches, to within half the
+    # width too narrow to trace (~2 km)
     def test_hybrid_joined(self):
-        elements = json.loads(DEFAULT_ELEMENTS_FILE.read_text())['1987-03-29']
-        self.assertIsNotNone(umbral_track_lines(BesselianElements(elements)))
+        elements = BesselianElements(json.loads(DEFAULT_ELEMENTS_FILE.read_text())['1987-03-29'])
+        assert_contains_umbra(self, elements, umbral_track_lines(elements), km=2.5)
+
+
+def assert_contains_umbra(test, elements, lines, samples=120, km=1.5):
+    """Every vertex of the umbra's outline, through its window, is in the outline north,
+    then south back (with great circle arcs between its points, as the site draws it), or
+    within km of it"""
+    outline = lines['north'] + lines['south'][::-1]
+    start, end = shadow_window(elements)
+    for i in range(samples + 1):
+        utc = start + (end - start) * i / samples
+        for p in shadow_outline(elements, utc, 48) or []:
+            if not in_polygon(p, outline):
+                test.assertLess(km_to_arcs(p, outline), km, '%s at %s' % (p, utc))
+
+
+def _cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _dot(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def in_polygon(p, polygon):
+    """Whether (lon, lat) p is inside a polygon of (lon, lat) with great circle arcs for
+    edges (less than a hemisphere), by how many times it winds around p"""
+    u = unit(*p)
+    vectors = [unit(*q) for q in polygon]
+    winding = 0.0
+    for a, b in zip(vectors, vectors[1:] + vectors[:1]):
+        winding += math.atan2(_dot(u, _cross(a, b)), _dot(a, b) - _dot(u, a) * _dot(u, b))
+    return abs(winding) > math.pi
+
+
+def km_to_arcs(p, polygon):
+    """The distance in km (on a sphere) from (lon, lat) p to a closed polygon of (lon, lat)
+    with great circle arcs for edges"""
+    u = unit(*p)
+    vectors = [unit(*q) for q in polygon]
+    best = math.pi
+    for a, b in zip(vectors, vectors[1:] + vectors[:1]):
+        n = _cross(a, b)
+        length = math.sqrt(_dot(n, n))
+        if length > 1e-15:
+            n = tuple(v / length for v in n)
+            q = tuple(x - _dot(u, n) * y for x, y in zip(u, n))  # u's foot on the arc's great circle
+            if _dot(_cross(a, q), n) >= 0 and _dot(_cross(q, b), n) >= 0:
+                best = min(best, math.asin(min(1.0, abs(_dot(u, n)))))
+                continue
+        best = min(best, *(math.acos(max(-1.0, min(1.0, _dot(u, v)))) for v in (a, b)))
+    return best * 6371.0

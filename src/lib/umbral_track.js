@@ -9,13 +9,16 @@
 // once the fill is ready).
 //
 // The outline is drawn from the fill's own outline, so it bounds the fill exactly, all the
-// way round (where the track's lines are modeled, through its ends: see track.py). The
-// central line reaches the outline at the track's ends, so it's drawn first, then the
-// outline over it: ground primitives are drawn in the order they're in their collection.
+// way round. Where the track's lines are modeled, it's the outline of everywhere the umbra
+// touches, its two sides (the limits) meeting where it first and last touches the Earth
+// (see the scraper's umbral_track_lines()); in documents from before that, the limits are
+// joined through the central line's ends. The central line reaches the outline at the
+// track's ends, so it's drawn first, then the outline over it: ground primitives are drawn
+// in the order they're in their collection.
 //
-// The fill is made in pieces along the track (see strips.js), from its limits (and, where
-// they're modeled, the central line's ends between them: see track.py), as Cesium can't
-// fill a shape as long as a track in one.
+// The fill is made in pieces along the track (see strips.js), from its limits (and, in
+// older documents, the central line's ends between them), as Cesium can't fill a shape as
+// long as a track in one.
 //
 // The fill is lighter than the document's (FILL_ALPHA), so the umbral shadow stands out
 // over it; highlighted, it takes the document's opacity.
@@ -76,7 +79,8 @@ export class UmbralTrack {
                 const a = Cesium.Cartesian3.fromDegreesArrayHeights(north);
                 const b = Cesium.Cartesian3.fromDegreesArrayHeights(south);
                 // The outline's the limits, and, if it has two more points, the central
-                // line's end and start between them
+                // line's end and start between them (where the limits meet at their ends,
+                // outlining the area the umbra sweeps, it has two fewer: those shared)
                 const capped = this.outline.length === a.length + b.length + 2;
                 pieces = stripPieces(a, b, capped
                     ? { end: [this.outline[a.length]], start: [this.outline.at(-1)] } : {});
