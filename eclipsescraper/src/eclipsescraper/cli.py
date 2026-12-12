@@ -18,8 +18,8 @@ from pathlib import Path
 from .besselian import BesselianElements, beselm_url, parse_beselm_html
 from .common import DEFAULT_CACHE_DIR, DEFAULT_CZML_DIR, DEFAULT_ELEMENTS_FILE, download, read_cached, read_events
 from .outlines import write_outlines
-from .shadow import (PENUMBRA, UMBRA, penumbral_shadow_compact, penumbral_track_czml, shadow_window,
-                     umbral_shadow_compact, umbral_track_lines)
+from .shadow import (PENUMBRA, UMBRA, pack_sampled_polygon, penumbral_shadow_compact, penumbral_track_czml,
+                     shadow_window, umbral_shadow_compact, umbral_track_lines)
 from .track import EclipseTrack
 
 # Events that get the Besselian-modeled umbral shadow
@@ -27,18 +27,14 @@ def has_umbral_shadow(iso):
     return True
 
 
-# Events that get the Besselian-modeled penumbral shadow and track (its limits). Pilot: an
-# annular (2027-02-06), a total (2027-08-02) and a narrow hybrid (2031-11-14); widen once
-# they've been reviewed on the site.
-PENUMBRAL_EVENTS = {"2027-02-06", "2027-08-02", "2031-11-14"}
-
-
+# Events that get the Besselian-modeled penumbral shadow and track (its limits): every event
+# that gets the umbral shadow
 def has_penumbral_shadow(iso):
-    return iso in PENUMBRAL_EVENTS
+    return has_umbral_shadow(iso)
 
 
 def has_penumbral_track(iso):
-    return iso in PENUMBRAL_EVENTS
+    return has_umbral_shadow(iso)
 
 
 # Per-event output files in the czml directory. Each component is its own CZML document so
@@ -47,13 +43,19 @@ def umbral_track_path(czml_dir, iso):
     return czml_dir / (iso + ".umbral_track.czml")
 
 
-# Shadows are compact sampled polygons (JSON) that the site expands into CZML
+# Shadows are packed sampled polygons (see pack_sampled_polygon()) that the site expands
+# into CZML. Events not regenerated since still have them as JSON (compact sampled
+# polygons, version 1 or 2: legacy_shadow_path()), which the site still reads.
 def umbral_shadow_path(czml_dir, iso):
-    return czml_dir / (iso + ".umbral_shadow.json")
+    return czml_dir / (iso + ".umbral_shadow.bin")
 
 
 def penumbral_shadow_path(czml_dir, iso):
-    return czml_dir / (iso + ".penumbral_shadow.json")
+    return czml_dir / (iso + ".penumbral_shadow.bin")
+
+
+def legacy_shadow_path(path):
+    return path.with_suffix(".json")
 
 
 def penumbral_track_path(czml_dir, iso):
@@ -68,8 +70,9 @@ SHADOWS = (
      PENUMBRA),
 )
 
-# Flags an events.json entry can have (besides "bad"), in the order they're written
-INDEX_FLAGS = tuple(key for key, *_ in SHADOWS) + ("penumbral_track",)
+# Flags an events.json entry can have (besides "bad"), in the order they're written.
+# "packed_shadows": its shadows are packed (.bin), not legacy JSON.
+INDEX_FLAGS = tuple(key for key, *_ in SHADOWS) + ("penumbral_track", "packed_shadows")
 
 
 # One index of every event for the site's navigation and filtering (and which components
@@ -213,9 +216,11 @@ def cmd_czml(args, events):
         written = []
         windows = []  # of every shadow, for the track's clock
         flags = {}
+        packed = True  # every shadow it has is packed
         for key, has_shadow, path, generate_shadow, cone in SHADOWS:
             window = None
             shadow_file = path(args.czml_dir, iso)
+            legacy_file = legacy_shadow_path(shadow_file)
             if has_shadow(iso):
                 if iso not in all_elements:
                     raise Exception("No Besselian elements for %s; run `eclipsescraper elements %s`" % (iso, iso))
@@ -225,13 +230,17 @@ def cmd_czml(args, events):
                 else:
                     compact, window = generate_shadow(iso, elements)
                     if compact is not None:
-                        shadow_file.write_text(json.dumps(compact, separators=(",", ":")))
+                        shadow_file.write_bytes(pack_sampled_polygon(compact))
                         written.append(shadow_file.name)
-            if window is None and shadow_file.exists():
-                shadow_file.unlink()
-                print("Removed " + shadow_file.name)
+                        if legacy_file.exists():
+                            legacy_file.unlink()
+            for file in (shadow_file, legacy_file):
+                if window is None and file.exists():
+                    file.unlink()
+                    print("Removed " + file.name)
             if window is not None:
                 windows.append(window)
+                packed = packed and shadow_file.exists()
             flags[key] = window is not None
 
         # The penumbral track (limits of the penumbra's magnitudes): slow like the shadows, so
@@ -250,6 +259,7 @@ def cmd_czml(args, events):
             penumbral_file.unlink()
             print("Removed " + penumbral_file.name)
         flags["penumbral_track"] = has_track
+        flags["packed_shadows"] = packed and (flags["umbral_shadow"] or flags["penumbral_shadow"])
 
         # The track's clock covers the shadows, since their documents have no clock
         clock = (min(w[0] for w in windows), max(w[1] for w in windows)) if windows else None

@@ -46,7 +46,8 @@ const viewerToHashValueMap = [
     v => (v ? 1 : 0), // shouldAnimate
 ];
 
-export function viewerToHash(viewer) {
+// `animating`: whether the clock runs, if not the viewer's (e.g. while it's only paused)
+export function viewerToHash(viewer, animating = viewer.clock.shouldAnimate) {
     return LZString.compressToEncodedURIComponent(
         JSON.stringify(
             [
@@ -61,7 +62,7 @@ export function viewerToHash(viewer) {
                 viewer.camera.up.z,
                 viewer.clock.currentTime.dayNumber,
                 viewer.clock.currentTime.secondsOfDay,
-                viewer.clock.shouldAnimate ? 1 : 0,
+                animating ? 1 : 0,
             ].map((value, idx) => {
                 const mapValue = viewerToHashValueMap[idx];
                 if (Number.isInteger(mapValue)) {

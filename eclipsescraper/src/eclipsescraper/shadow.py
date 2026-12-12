@@ -37,6 +37,7 @@ unless noted as km.
 
 import concurrent.futures
 import datetime
+import json
 import math
 import os
 
@@ -983,7 +984,7 @@ def penumbral_track_czml(iso, elements, step=PENUMBRAL_TRACK_STEP, rgba=PENUMBRA
 # sample's time for each vertex and carries a height that's always 0; this stores the times
 # once and each vertex's longitudes/latitudes as integer deltas, about a third of the size
 # (and compressing better). Lossless relative to the CZML it replaces: times are kept to the
-# millisecond and coordinates to 1e-4 degrees (~11 m).
+# millisecond and coordinates to 1e-4 degrees (~11 m; the penumbra's to 1e-3, ~110 m).
 SAMPLED_POLYGON_FORMAT = "eclipsetracks.sampled_polygon"
 # Version 1 is a single polygon, with its fields at the top level. Version 2 is a document
 # with a name and a list of polygons, each with the same fields as version 1 (plus an
@@ -1010,6 +1011,9 @@ def _undeltas(deltas):
 # a coarser tolerance than the umbra's suffices (and makes its file about half the size).
 UMBRAL_TOLERANCE_KM = 0.5
 PENUMBRAL_TOLERANCE_KM = 5.0
+# Coordinate precision by shadow: the umbra's 1e-4 degrees (~11 m); the penumbra's 1e-3
+# (~110 m), still a fiftieth of its tolerance
+PENUMBRAL_COORD_SCALE = 1000
 
 # Triangle size Cesium tessellates the penumbral polygons into (radians; its default is 1
 # degree). Moving polygons are re-tessellated every frame and the penumbra is huge, so
@@ -1018,25 +1022,54 @@ PENUMBRAL_TOLERANCE_KM = 5.0
 PENUMBRAL_GRANULARITY = math.radians(3)
 
 
-def _sampled_polygon(elements, cone, n_vertices, tolerance_km):
+def _decimate(samples, tolerance_km):
+    """The samples (see adaptive_samples) without those that interpolating between their
+    neighbours already puts every vertex within tolerance_km of: going forward, each kept
+    sample is followed by the furthest one that every sample in between is within
+    tolerance_km of the straight line to (each vertex, in time, as Cesium interpolates).
+    Mid-track the shadow moves so steadily that most of the 60 second grid can go."""
+    points = [[_ecef_km(*p) for p in outline] for _, outline in samples]
+    seconds = [(t - samples[0][0]).total_seconds() for t, _ in samples]
+
+    def fits(a, b):
+        for k in range(a + 1, b):
+            f = (seconds[k] - seconds[a]) / (seconds[b] - seconds[a])
+            for pa, pb, pk in zip(points[a], points[b], points[k]):
+                if math.dist([pa[i] + f * (pb[i] - pa[i]) for i in range(3)], pk) > tolerance_km:
+                    return False
+        return True
+
+    kept, a = [0], 0
+    while a < len(samples) - 1:
+        b = a + 1
+        while b + 1 < len(samples) and fits(a, b + 1):
+            b += 1
+        kept.append(b)
+        a = b
+    return [samples[k] for k in kept]
+
+
+def _sampled_polygon(elements, cone, n_vertices, tolerance_km, coord_scale=COORD_SCALE):
     """The fields of one polygon of a compact sampled polygon for the shadow of cone (see
-    below), and the UTC (start, end) interval it's shown; (None, None) if it misses Earth."""
+    below), with coordinates in 1/coord_scale degrees, and the UTC (start, end) interval
+    it's shown; (None, None) if it misses Earth."""
     window = shadow_window(elements, cone)
     if window is None:
         return None, None
     start, end = window
     samples = adaptive_samples(elements, start, end, n_vertices, tolerance_km=tolerance_km, cone=cone)
+    samples = _decimate(samples, tolerance_km)
 
     times = [round((t - start).total_seconds() * TIME_SCALE) for t, _ in samples]
     if any(b <= a for a, b in zip(times, times[1:])):
         raise ValueError("Shadow sample times are not strictly increasing at millisecond precision")
-    lons = [[round(outline[i][0] * COORD_SCALE) for _, outline in samples] for i in range(n_vertices)]
-    lats = [[round(outline[i][1] * COORD_SCALE) for _, outline in samples] for i in range(n_vertices)]
+    lons = [[round(outline[i][0] * coord_scale) for _, outline in samples] for i in range(n_vertices)]
+    lats = [[round(outline[i][1] * coord_scale) for _, outline in samples] for i in range(n_vertices)]
     return {
         "availability": "%s/%s" % (_isotime(start), _isotime(end)),
         "epoch": _isotime(start),
         "time_scale": TIME_SCALE,
-        "coord_scale": COORD_SCALE,
+        "coord_scale": coord_scale,
         "times": _deltas(times),
         "lon": [_deltas(v) for v in lons],
         "lat": [_deltas(v) for v in lats],
@@ -1071,7 +1104,7 @@ def umbral_shadow_compact(iso, elements, n_vertices=48, tolerance_km=UMBRAL_TOLE
 
 
 def _penumbral_contour(elements, percent, n_vertices, tolerance_km):
-    return _sampled_polygon(elements, Cone(percent / 100), n_vertices, tolerance_km)
+    return _sampled_polygon(elements, Cone(percent / 100), n_vertices, tolerance_km, PENUMBRAL_COORD_SCALE)
 
 
 def penumbral_shadow_compact(iso, elements, step=PENUMBRAL_TRACK_STEP, n_vertices=48,
@@ -1118,10 +1151,139 @@ def penumbral_shadow_compact(iso, elements, step=PENUMBRAL_TRACK_STEP, n_vertice
     }, window
 
 
+# Version 3 is a version 1 or 2 document packed into binary (written as .bin files): every
+# number of the polygons' times, longitudes and latitudes is stored as how far it is from a
+# prediction of it, which is mostly very near, as a variable-length integer, so most take a
+# byte. The file is
+#
+#     b"ETSP", 3 (a byte), the header's length (4 bytes, little-endian), the header,
+#     then the numbers
+#
+# where the header is a version 2 document as JSON (UTF-8) whose polygons have, in place of
+# times, lon and lat, their numbers of samples and vertices ("samples", "vertices"). The
+# numbers are, for each polygon in turn: its times (each the milliseconds since the one
+# before, as in version 2), then every vertex's longitudes (vertex by vertex, each in time
+# order), then every vertex's latitudes, each as its difference from its prediction (see
+# _predict()), zigzag encoded (0, -1, 1, -2, ... as 0, 1, 2, 3, ...) and written 7 bits a
+# byte, least significant first, with the top bit set on every byte but the last.
+SAMPLED_POLYGON_MAGIC = b"ETSP"
+PACKED_VERSION = 3
+
+
+def _divide(a, b):
+    """a / b rounded to the nearest integer (halves up), for b > 0, the same in Python and
+    JavaScript (src/lib/sampled_polygon.js): integers there are exact in floating point at
+    these sizes, and the quotient never so near an integer that floor rounds it wrong."""
+    return (a + b // 2) // b
+
+
+def _linear(values, times, k):
+    """A vertex's coordinate at sample k, predicted from the two before it, moving on as
+    it was (for the time since): its last value at k = 1, and 0 at k = 0."""
+    if k == 0:
+        return 0
+    if k == 1:
+        return values[0]
+    return values[k - 1] + _divide((values[k - 1] - values[k - 2]) * (times[k] - times[k - 1]),
+                                   times[k - 1] - times[k - 2])
+
+
+def _predict(vertices, i, times, k):
+    """Vertex i's coordinate at sample k (vertices: every vertex's values, those of the
+    vertices before i in full, and of i up to k), predicted as moving on as it was, less
+    as far off as that was for the vertex before it (neighbouring vertices move alike);
+    at the first sample, the vertex before it's."""
+    if k == 0:
+        return vertices[i - 1][0] if i else 0
+    prediction = _linear(vertices[i], times, k)
+    if i:
+        prediction += vertices[i - 1][k] - _linear(vertices[i - 1], times, k)
+    return prediction
+
+
+def _write_number(out, v):
+    v = 2 * v if v >= 0 else -2 * v - 1
+    while v >= 0x80:
+        out.append((v & 0x7F) | 0x80)
+        v >>= 7
+    out.append(v)
+
+
+def pack_sampled_polygon(compact):
+    """A compact sampled polygon (version 1 or 2) packed as version 3 (bytes)."""
+    if compact.get("format") != SAMPLED_POLYGON_FORMAT or compact.get("version") not in SAMPLED_POLYGON_VERSIONS:
+        raise ValueError("Not a version 1 or 2 sampled polygon")
+    if compact["version"] == 1:
+        polygons = [{k: v for k, v in compact.items() if k not in ("format", "version", "name")}]
+        header = {"format": SAMPLED_POLYGON_FORMAT, "version": PACKED_VERSION, "name": compact["name"]}
+    else:
+        polygons = compact["polygons"]
+        header = {k: v for k, v in compact.items() if k != "polygons"}
+        header["version"] = PACKED_VERSION
+    body = bytearray()
+    header["polygons"] = []
+    for polygon in polygons:
+        times = _undeltas(polygon["times"])
+        header["polygons"].append({**{k: v for k, v in polygon.items() if k not in ("times", "lon", "lat")},
+                                   "samples": len(times), "vertices": len(polygon["lon"])})
+        for d in polygon["times"]:
+            _write_number(body, d)
+        for key in ("lon", "lat"):
+            vertices = [_undeltas(v) for v in polygon[key]]
+            for i, values in enumerate(vertices):
+                for k, value in enumerate(values):
+                    _write_number(body, value - _predict(vertices, i, times, k))
+    head = json.dumps(header, separators=(",", ":")).encode()
+    return SAMPLED_POLYGON_MAGIC + bytes([PACKED_VERSION]) + len(head).to_bytes(4, "little") + head + bytes(body)
+
+
+def unpack_sampled_polygon(data):
+    """A packed sampled polygon (version 3, bytes) as the version 2 document it holds
+    (version 1 packed comes back as a version 2 document of one polygon, which expands the
+    same). Reference implementation of decodeSampledPolygon() in src/lib/sampled_polygon.js."""
+    if data[:4] != SAMPLED_POLYGON_MAGIC or data[4] != PACKED_VERSION:
+        raise ValueError("Not a version 3 sampled polygon")
+    length = int.from_bytes(data[5:9], "little")
+    header = json.loads(data[9:9 + length].decode())
+    position = 9 + length
+
+    def number():
+        nonlocal position
+        v, shift = 0, 0
+        while True:
+            byte = data[position]
+            position += 1
+            v |= (byte & 0x7F) << shift
+            shift += 7
+            if byte < 0x80:
+                break
+        return v // 2 if v % 2 == 0 else -(v + 1) // 2
+
+    polygons = []
+    for meta in header["polygons"]:
+        n, count = meta["samples"], meta["vertices"]
+        polygon = {k: v for k, v in meta.items() if k not in ("samples", "vertices")}
+        polygon["times"] = [number() for _ in range(n)]
+        times = _undeltas(polygon["times"])
+        for key in ("lon", "lat"):
+            vertices = []
+            for i in range(count):
+                vertices.append([])
+                for k in range(n):
+                    vertices[i].append(_predict(vertices, i, times, k) + number())
+            polygon[key] = [_deltas(v) for v in vertices]
+        polygons.append(polygon)
+    if position != len(data):
+        raise ValueError("Packed sampled polygon has %d bytes left over" % (len(data) - position))
+    return {**{k: v for k, v in header.items() if k != "polygons"}, "version": 2, "polygons": polygons}
+
+
 def expand_sampled_polygon(compact):
     """CZML packets (a list of dicts, starting with the document packet, which has no clock)
-    for a compact sampled polygon: for each polygon, its vertices and then the polygon.
-    Reference implementation of src/lib/sampled_polygon.js."""
+    for a compact sampled polygon (or a packed one: bytes): for each polygon, its vertices
+    and then the polygon. Reference implementation of src/lib/sampled_polygon.js."""
+    if isinstance(compact, (bytes, bytearray)):
+        compact = unpack_sampled_polygon(compact)
     if compact.get("format") != SAMPLED_POLYGON_FORMAT or compact.get("version") not in SAMPLED_POLYGON_VERSIONS:
         raise ValueError("Not a version %s sampled polygon" % " or ".join(map(str, SAMPLED_POLYGON_VERSIONS)))
     packets = [{"id": "document", "version": CZML_VERSION, "name": compact["name"]}]

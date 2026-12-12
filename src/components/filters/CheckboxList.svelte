@@ -1,7 +1,8 @@
 <script>
     // A list of checkboxes choosing values into a set (a SvelteSet). None checked means no
     // filtering, the same as all checked. "Clear All" (top right, while any are checked)
-    // unchecks them all.
+    // unchecks them all. The labels' text is shadowed in the panel's colour, to stand out
+    // over the globe where the panel lets it show through (see SidePanel).
     let { options, chosen } = $props(); // options: [{ value, label }]
 </script>
 
@@ -14,7 +15,7 @@
     <ul class="space-y-1">
         {#each options as { value, label } (value)}
             <li>
-                <label class="inline-flex cursor-pointer items-center gap-3 py-1 text-sm text-surface-200">
+                <label class="inline-flex cursor-pointer items-center gap-3 py-1 text-sm text-surface-200 text-shadow-md text-shadow-surface-950">
                     <input type="checkbox" class="checkbox cursor-pointer" checked={chosen.has(value)}
                            onchange={e => (e.currentTarget.checked ? chosen.add(value) : chosen.delete(value))} />
                     {label}

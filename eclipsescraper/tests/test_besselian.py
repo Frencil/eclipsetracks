@@ -7,6 +7,7 @@ from eclipsescraper import BesselianElements, EclipseTrack, beselm_url, parse_be
 from eclipsescraper.shadow import (
     PENUMBRA, WGS84_A, Cone, ShadowSnapshot, _margin, axis_point, central_interval, shadow_boundary,
     shadow_interval, shadow_limits, shadow_outline, adaptive_samples, expand_sampled_polygon,
+    pack_sampled_polygon, unpack_sampled_polygon, _decimate,
     penumbral_shadow_compact, penumbral_track_czml, shadow_window, umbral_edge_magnitude,
     umbral_shadow_compact, umbral_track_lines,
 )
@@ -240,7 +241,7 @@ class ShadowModelTestCase(unittest.TestCase):
     # coordinates to 1e-4 degrees
     def test_compact_is_lossless(self):
         start, end = self.packets_interval
-        expected = adaptive_samples(self.elements, start, end, 12, tolerance_km=50)
+        expected = _decimate(adaptive_samples(self.elements, start, end, 12, tolerance_km=50), 50)
         for vertex_index in (0, 5):
             samples = self.packets[1 + vertex_index]['position']['cartographicDegrees']
             self.assertEqual(len(samples), 4 * len(expected))
@@ -265,7 +266,24 @@ class ShadowModelTestCase(unittest.TestCase):
 
     def test_compact_rejects_unknown_format(self):
         with self.assertRaises(ValueError):
-            expand_sampled_polygon({**self.compact, 'version': 3})
+            expand_sampled_polygon({**self.compact, 'version': 4})
+        with self.assertRaises(ValueError):
+            unpack_sampled_polygon(b'ETSP\x04' + pack_sampled_polygon(self.compact)[5:])
+
+    # Packed (version 3), a version 1 polygon expands exactly as it did
+    def test_packed_expands_the_same(self):
+        packed = pack_sampled_polygon(self.compact)
+        self.assertEqual(packed[:5], b'ETSP\x03')
+        self.assertEqual(expand_sampled_polygon(packed), self.packets)
+        self.assertLess(len(packed), len(json.dumps(self.compact, separators=(',', ':'))) / 2)
+
+    # Only samples that interpolation can't stand in for are kept: mid-track, steps much
+    # longer than the 60 second grid
+    def test_samples_are_decimated(self):
+        start, end = self.packets_interval
+        times = self.compact['times']
+        self.assertLess(len(times), len(adaptive_samples(self.elements, start, end, 12, tolerance_km=50)) / 2)
+        self.assertTrue(any(t > 600 * 1000 for t in times))
 
 
 class PenumbralShadowTestCase(unittest.TestCase):
@@ -321,6 +339,14 @@ class PenumbralShadowTestCase(unittest.TestCase):
         umbra = [ecef_km(*p) for p in shadow_outline(self.elements, t, 48)]
         for p in shadow_outline(self.elements, t, 48, cone=Cone(1.0)):
             self.assertLess(km_to_polygon(ecef_km(*p), umbra), 0.5)
+
+    # Packed (version 3), a version 2 document expands exactly as it did, its coordinates
+    # to 1e-3 degrees
+    def test_packed_expands_the_same(self):
+        self.assertTrue(all(p['coord_scale'] == 1000 for p in self.compact['polygons']))
+        packed = pack_sampled_polygon(self.compact)
+        self.assertEqual(expand_sampled_polygon(packed), self.packets)
+        self.assertEqual(unpack_sampled_polygon(packed), self.compact)
 
     def test_shadow_packets(self):
         self.assertEqual(self.compact['version'], 2)

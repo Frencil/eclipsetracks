@@ -6,8 +6,9 @@ import { ManyTracks } from './many_tracks.js';
 import { PenumbralTrack } from './penumbral_track.js';
 import { UmbralTrack } from './umbral_track.js';
 import { MovingAreas } from './moving_areas.js';
+import { clockState } from './clock.svelte.js';
 import { layerLoading } from './layers.svelte.js';
-import { expandSampledPolygon } from './sampled_polygon.js';
+import { decodeSampledPolygon, expandSampledPolygon } from './sampled_polygon.js';
 import { bandHierarchy as band } from './shadow_band.js';
 import { loadTrackCzml } from './track_czml.js';
 import { viewerToHash, hashToViewer } from './url_state.js';
@@ -68,11 +69,15 @@ function applyTerrain() {
 // In 'tracks' mode: the tracks shown (see many_tracks.js), kept (hidden) while an event is
 // shown, so coming back to them costs nothing. The track under the mouse is highlighted and
 // reported to onHoverTrack (its event's iso, or null when the mouse leaves it), and clicking
-// a track calls onSelectTrack with its event's iso.
+// a track calls onOpenTrack with its event's iso. Without hovering (on a touch screen: see
+// noHover), tapping a track selects it instead (see setSelectedTrack()).
 let manyTracks = null;
-let onSelectTrack = null;
+let onOpenTrack = null;
 let onHoverTrack = null;
 let hoveredIso = null;
+
+// Whether the screen has no hovering (a touch screen's)
+const noHover = window.matchMedia('(hover: none)');
 
 // Whether the globe is still loading or building what it's to show, in either mode (see
 // updateBusy()), and who hears when that changes: each mode sets its own
@@ -149,8 +154,11 @@ let pendingSetUp = null;
 let urlLoadHashSucceeded = false;
 let hasDeferredMoveEndFromUrlHashLoad = false;
 
-// Create the viewer in the given element. Returns a function that destroys it.
-export function createGlobe(container) {
+// Create the viewer in the given element. Fullscreen (Cesium's button), it's
+// `fullscreenElement` that fills the screen: the viewer's container, by default, or one
+// holding it and controls of the page's own (see ClockControls.svelte). Returns a function
+// that destroys it.
+export function createGlobe(container, { fullscreenElement = container } = {}) {
     // Get the default list of available imagery providers and select Bing Maps with labels.
     const availableBaseLayers = Cesium.createDefaultImageryProviderViewModels();
     const defaultImageryProviderViewModel = availableBaseLayers.find(
@@ -165,6 +173,10 @@ export function createGlobe(container) {
         // and clicking a track in 'tracks' mode opens its event
         infoBox: false,
         selectionIndicator: false,
+        // The event's clock has controls of the page's own instead (see clock.svelte.js)
+        animation: false,
+        timeline: false,
+        fullscreenElement,
     });
     // Clicking selects an event's feature (see setMode() for 'tracks' mode); double-clicking
     // does nothing (Cesium's would have the camera follow the entity)
@@ -178,6 +190,7 @@ export function createGlobe(container) {
     currentEvent = null;
     looked = false;
     fade = null;
+    clockPauses.clear();
     resumeAnimating = false;
     pendingSetUp = null;
     globeFade = new GlobeFade(viewer);
@@ -212,21 +225,32 @@ export function createGlobe(container) {
     penumbra = null;
     hoveredFeature = null;
     selected = null;
+    selectedTrack = null;
     lastSelectedPosition = null;
     viewer.scene.postRender.addEventListener(updatePenumbralLevel);
     viewer.scene.postRender.addEventListener(updateSelectedPosition);
+    eventClockSet = false;
+    viewer.clock.onTick.addEventListener(syncClockState);
 
     trackInput = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
     trackInput.setInputAction(onMouseMove, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
     viewer.canvas.addEventListener('mouseleave', onMouseLeave);
+    grabbing = false;
+    viewer.canvas.addEventListener('pointerdown', onGrab);
+    window.addEventListener('pointerup', onRelease);
+    window.addEventListener('pointercancel', onRelease);
+    updateCursor();
 
     return () => {
         trackInput.destroy();
         trackInput = null;
         viewer.canvas.removeEventListener('mouseleave', onMouseLeave);
+        window.removeEventListener('pointerup', onRelease);
+        window.removeEventListener('pointercancel', onRelease);
         hoveredIso = null;
         hoveredFeature = null;
         selected = null;
+        selectedTrack = null;
         cancelFade();
         globeFade.destroy();
         globeFade = null;
@@ -234,6 +258,7 @@ export function createGlobe(container) {
         manyTracks = null;
         viewer.destroy();
         viewer = null;
+        clockState.shown = false;
     };
 }
 
@@ -257,15 +282,18 @@ function recordView(method) {
     );
 }
 
-// The URL hash for the event shown (its camera and clock), or '' if none is
+// The URL hash for the event shown (its camera and clock, running if it's only paused: see
+// pauseClock()), or '' if none is
 export function viewHash() {
-    return viewer && currentEvent ? '#' + viewerToHash(viewer) : '';
+    if (!viewer || !currentEvent) { return ''; }
+    return '#' + viewerToHash(viewer, clockRunning());
 }
 
 // Unload the event shown, for showEvent() to load another. Neither mode unloads the other's
 // things: they're only hidden (by applyModeLook()), so switching back costs nothing.
 function clearEvent() {
     viewer.camera.cancelFlight();
+    eventClockSet = false;
     setHoveredFeature(null);
     setSelectedFeature(null);
     penumbra = null;
@@ -280,25 +308,110 @@ function clearEvent() {
     }
 }
 
+// The event's clock pauses while no one can see it run: while the tracks are shown, and
+// while the side panel covers the globe (setGlobeCovered()). It's paused until every reason
+// is gone, then carries on as it was (running, if it was started meanwhile).
+const clockPauses = new Set();
 let resumeAnimating = false;
+
+function pauseClock(reason) {
+    if (clockPauses.has(reason)) { return; }
+    if (!clockPauses.size) {
+        resumeAnimating = viewer.clock.shouldAnimate;
+        viewer.clock.shouldAnimate = false;
+    }
+    clockPauses.add(reason);
+}
+
+function resumeClock(reason) {
+    if (!clockPauses.delete(reason) || clockPauses.size) { return; }
+    viewer.clock.shouldAnimate = resumeAnimating;
+}
+
+function startClock() {
+    if (clockPauses.size) {
+        resumeAnimating = true;
+    } else {
+        viewer.clock.shouldAnimate = true;
+    }
+}
+
+// Whether the event's clock runs, or will once nothing pauses it
+function clockRunning() {
+    return clockPauses.size ? resumeAnimating : viewer.clock.shouldAnimate;
+}
+
+// The event's clock, for its controls (see clock.svelte.js): kept in step on each tick (each
+// frame), once the event's set it up
+let eventClockSet = false;
+function syncClockState() {
+    const clock = viewer.clock;
+    clockState.shown = mode === 'event' && eventClockSet;
+    if (!clockState.shown) { return; }
+    clockState.playing = clockRunning();
+    clockState.multiplier = clock.multiplier;
+    clockState.start = Cesium.JulianDate.toDate(clock.startTime).getTime();
+    clockState.stop = Cesium.JulianDate.toDate(clock.stopTime).getTime();
+    clockState.current = Cesium.JulianDate.toDate(clock.currentTime).getTime();
+}
+
+// Run or stop the event's clock. While something pauses it (see pauseClock()), it only
+// will or won't run once nothing does. Run from its end, it starts over.
+export function setClockPlaying(playing) {
+    if (!viewer) { return; }
+    const clock = viewer.clock;
+    if (playing && Cesium.JulianDate.greaterThanOrEquals(clock.currentTime, clock.stopTime)) {
+        clock.currentTime = clock.startTime.clone();
+    }
+    if (clockPauses.size) {
+        resumeAnimating = playing;
+    } else {
+        clock.shouldAnimate = playing;
+    }
+    syncClockState();
+}
+
+// Set the event's clock's speed (a multiple of real time: see SPEEDS in clock.svelte.js)
+export function setClockMultiplier(multiplier) {
+    if (!viewer || !(multiplier > 0)) { return; }
+    viewer.clock.multiplier = multiplier;
+    syncClockState();
+}
+
+// Move the event's clock to a time (milliseconds since the epoch), within its span
+export function setClockTime(time) {
+    if (!viewer) { return; }
+    const clock = viewer.clock;
+    const start = Cesium.JulianDate.toDate(clock.startTime).getTime();
+    const stop = Cesium.JulianDate.toDate(clock.stopTime).getTime();
+    clock.currentTime = Cesium.JulianDate.fromDate(new Date(Math.min(stop, Math.max(start, time))));
+    syncClockState();
+}
+
+// Whether the side panel covers the globe (the vertical layout's expanded panel)
+export function setGlobeCovered(covered) {
+    if (!viewer) { return; }
+    if (covered) {
+        pauseClock('covered');
+    } else {
+        resumeClock('covered');
+    }
+}
 
 function setMode(next) {
     if (next === mode) { return; }
     mode = next;
     const timeless = mode === 'tracks';
     applyModeLook();
-    for (const widget of [viewer.animation, viewer.timeline]) {
-        widget.container.style.visibility = timeless ? 'hidden' : 'visible';
-    }
     // The event's clock pauses while it's hidden, and carries on when it's shown again
     if (timeless) {
-        resumeAnimating = viewer.clock.shouldAnimate;
-        viewer.clock.shouldAnimate = false;
+        pauseClock('tracks');
     } else {
-        viewer.clock.shouldAnimate = resumeAnimating;
+        resumeClock('tracks');
     }
 
-    // Clicking a track selects its event; clicking an event's feature selects the feature
+    // Clicking a track opens its event (or selects it: see onTrackClick()); clicking an
+    // event's feature selects the feature
     const input = viewer.screenSpaceEventHandler;
     const CLICK = Cesium.ScreenSpaceEventType.LEFT_CLICK;
     if (timeless) {
@@ -306,6 +419,7 @@ function setMode(next) {
         setSelectedFeature(null);
     }
     input.setInputAction(timeless ? onTrackClick : onEventClick, CLICK);
+    updateCursor();
     viewer.forceResize(); // so Cesium's credits move into the space they leave
 }
 
@@ -390,6 +504,7 @@ export function showEvent(event, { flyTo = true, onHover = null, onSelect = null
     onSelectedFeatureMove = onSelectedMove;
     looked = true;
     setHovered(null);
+    setSelectedTrack(null);
     // Back to the event already loaded: just show it again, with the camera where it is
     if (event === currentEvent) {
         setMode('event');
@@ -429,15 +544,20 @@ export function showEvent(event, { flyTo = true, onHover = null, onSelect = null
             // The event's clock, now: Cesium would copy it from the CZML on a later tick,
             // after the view's been recorded
             clockDataSource.clock?.getValue(viewer.clock);
+            eventClockSet = true;
             if (hash) {
                 urlLoadHashSucceeded = hashToViewer(viewer, hash);
-                // The hash sets the camera and clock
+                // The hash sets the camera and clock (which waits, if paused)
                 if (urlLoadHashSucceeded) {
+                    if (clockPauses.size) {
+                        resumeAnimating = viewer.clock.shouldAnimate;
+                        viewer.clock.shouldAnimate = false;
+                    }
                     recordView(window.history.replaceState);
                     return;
                 }
             }
-            viewer.clock.shouldAnimate = true;
+            startClock();
             if (flyTo) {
                 // The hash is recorded when the flight ends (onMoveEnd())
                 viewer.camera.flyTo({ destination: cameraPosition(czml) });
@@ -476,9 +596,10 @@ export function showEvent(event, { flyTo = true, onHover = null, onSelect = null
             const shadowDataSource = new Cesium.CzmlDataSource();
             trackLoad(fetch(event[shadow.path]).then(response => {
                 if (!response.ok) { throw new Error(response.url + ': ' + response.status); }
-                return response.json();
-            }).then(compact => {
+                return response.arrayBuffer();
+            }).then(buffer => {
                 if (currentEvent !== event) { return; }
+                const compact = decodeSampledPolygon(buffer); // packed or JSON
                 // Loaded, but not added to the viewer: the shadow's drawn by MovingAreas
                 return shadowDataSource.load(expandSampledPolygon(compact)).then(() => {
                     if (currentEvent !== event) { return; }
@@ -825,9 +946,14 @@ function cameraPosition(czml) {
 // Show the tracks of all the given events at once, in place of anything else shown (in
 // 'tracks' mode). Called again with a new list, only what's shown changes: tracks are built
 // a century at a time, the first time any of them is wanted, and kept (see many_tracks.js).
-export function showTracks(events, { onSelect = null, onHover = null, onBusy: onBusyChange = null } = {}) {
+// A track clicked is opened (onOpen hears its iso); without hovering, a track tapped is
+// selected instead (onSelect hears its iso, or null when it's unselected, and
+// onSelectedMove where its tooltip belongs on the page: see setSelectedTrack()).
+export function showTracks(events, { onOpen = null, onSelect = null, onSelectedMove = null, onHover = null, onBusy: onBusyChange = null } = {}) {
     if (!viewer) { return; }
+    onOpenTrack = onOpen;
     onSelectTrack = onSelect;
+    onSelectedFeatureMove = onSelectedMove;
     onHoverTrack = onHover;
     setOnBusy(onBusyChange);
     if (mode !== 'tracks') {
@@ -837,6 +963,7 @@ export function showTracks(events, { onSelect = null, onHover = null, onBusy: on
     }
     looked = true;
     if (hoveredIso && !events.some(event => event.iso === hoveredIso)) { setHovered(null); }
+    if (selectedTrack && !events.some(event => event.iso === selectedTrack.iso)) { setSelectedTrack(null); }
     manyTracks.show(events);
 }
 
@@ -936,7 +1063,8 @@ function onMouseMove({ endPosition }) {
         pendingMove = null;
         if (!viewer) { return; }
         if (mode === 'tracks') {
-            setHovered(trackAt(position));
+            // Without hovering, this is a touch dragging the globe: nothing's hovered
+            if (!noHover.matches) { setHovered(trackAt(position)); }
         } else {
             setHoveredFeature(featureAt(position));
         }
@@ -958,18 +1086,58 @@ function onMouseLeave() {
     setHoveredFeature(null);
 }
 
-function onTrackClick({ position }) {
-    const iso = trackAt(position);
-    if (iso && onSelectTrack) { onSelectTrack(iso); }
+// The globe's cursor: it's grabbed to move the camera (grabbing while it's held), and
+// pointing over a track or an event's feature (clicking it does something), unless it's held
+let grabbing = false;
+function updateCursor() {
+    if (!viewer) { return; }
+    const over = mode === 'tracks' ? hoveredIso : hoveredFeature;
+    viewer.canvas.style.cursor = grabbing ? 'grabbing' : over ? 'pointer' : 'grab';
+}
+function onGrab() {
+    grabbing = true;
+    updateCursor();
+}
+function onRelease() {
+    if (!grabbing) { return; }
+    grabbing = false;
+    updateCursor();
 }
 
-// Highlight a track by iso (null for none)
+// Clicking a track opens its event. Without hovering, tapping one selects it instead, or, if
+// it's selected already, unselects it; tapping anywhere else unselects any.
+function onTrackClick({ position }) {
+    const iso = trackAt(position);
+    if (noHover.matches) {
+        setSelectedTrack(iso && iso !== selectedTrack?.iso ? iso : null, position);
+    } else if (iso) {
+        onOpenTrack?.(iso);
+    }
+}
+
+// Highlight a track by iso (null for none), or, while none is, the selected one
 function setHovered(iso) {
     if (iso === hoveredIso) { return; }
     hoveredIso = iso;
-    manyTracks.highlight(iso);
-    viewer.canvas.style.cursor = iso ? 'pointer' : '';
+    manyTracks.highlight(iso ?? selectedTrack?.iso ?? null);
+    updateCursor();
     onHoverTrack?.(iso);
+}
+
+// Select a track by iso (null for none), tapped at a point on the screen: it stays
+// highlighted, and its tooltip stays where it was tapped (moving with the camera), until
+// it's unselected. Only one is selected at a time. onSelectTrack hears its iso, and
+// onSelectedFeatureMove (shared with an event's selected feature, as only one mode's shown
+// at a time) where its tooltip belongs (see updateSelectedPosition()).
+let onSelectTrack = null;
+let selectedTrack = null; // { iso, point: Cartesian3 | undefined }
+
+function setSelectedTrack(iso, position) {
+    if (iso === (selectedTrack?.iso ?? null)) { return; }
+    selectedTrack = iso ? { iso, point: (position && surfaceAt(position)) ?? undefined } : null;
+    manyTracks?.highlight(hoveredIso ?? iso);
+    onSelectTrack?.(iso);
+    updateSelectedPosition();
 }
 
 // Highlight an event's feature (an entity: see `features`; null for none), and tell
@@ -982,7 +1150,7 @@ function setHoveredFeature(entity) {
     hoveredFeature = entity;
     if (previous) { applyHighlight(previous); }
     if (entity) { applyHighlight(entity); }
-    viewer.canvas.style.cursor = entity ? 'pointer' : '';
+    updateCursor();
     reportHovered();
 }
 
@@ -1048,15 +1216,16 @@ function anchorAt(entity, position) {
     };
 }
 
-// After each frame (and on selecting): where the selected feature's tooltip belongs on the
-// page ({ x, y }, client pixels), or null while there's none or its anchor is hidden
-// (behind the Earth, or with the feature off it), told to onSelectedFeatureMove when it
-// changes
+// After each frame (and on selecting): where the selected feature's (or, in 'tracks' mode,
+// track's) tooltip belongs on the page ({ x, y }, client pixels), or null while there's
+// none or its anchor is hidden (behind the Earth, or with the feature off it), told to
+// onSelectedFeatureMove when it changes
 function updateSelectedPosition() {
+    if (!viewer) { return; }
     let position = null;
-    if (selected && mode === 'event') {
+    const point = mode === 'event' ? selected?.anchor(viewer.clock.currentTime) : selectedTrack?.point;
+    if (point) {
         const scene = viewer.scene;
-        const point = selected.anchor(viewer.clock.currentTime);
         const visible = point
             && new Cesium.EllipsoidalOccluder(scene.globe.ellipsoid, scene.camera.positionWC).isPointVisible(point);
         const onCanvas = visible && Cesium.SceneTransforms.worldToWindowCoordinates(scene, point);

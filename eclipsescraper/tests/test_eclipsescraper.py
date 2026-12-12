@@ -252,7 +252,7 @@ class CommandLineTestCase(unittest.TestCase):
             # Read back, entries match what was written (the bad flag only lives in events.txt)
             self.assertEqual(load_events_index(tmp / 'events.json')['2016-03-09'],
                              {'iso': '2016-03-09', 'type': 'total', 'regions': [], 'umbral_shadow': False,
-                              'penumbral_shadow': False, 'penumbral_track': False})
+                              'penumbral_shadow': False, 'penumbral_track': False, 'packed_shadows': False})
 
     # An event selected for a shadow fails without Besselian elements rather than silently
     # getting no shadow (and keeps any existing index entry)

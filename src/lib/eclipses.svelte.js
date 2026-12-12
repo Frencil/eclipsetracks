@@ -66,6 +66,7 @@ class Eclipses {
             if (flags.includes('bad')) { continue; }
             const regions = regionIndexes.map(i => index.regions[i]);
             const date = new Date(iso);
+            const shadowFormat = flags.includes('packed_shadows') ? 'bin' : 'json';
             events[iso] = Object.freeze({
                 iso,
                 date,
@@ -78,8 +79,10 @@ class Eclipses {
                 has_penumbral_shadow: flags.includes('penumbral_shadow'),
                 has_penumbral_track: flags.includes('penumbral_track'),
                 umbral_track_path: 'czml/' + iso + '.umbral_track.czml?r=' + __CACHE_KEY__,
-                umbral_shadow_path: 'czml/' + iso + '.umbral_shadow.json?r=' + __CACHE_KEY__,
-                penumbral_shadow_path: 'czml/' + iso + '.penumbral_shadow.json?r=' + __CACHE_KEY__,
+                // Packed (.bin), or, for events not regenerated since, JSON: either is read the
+                // same (see sampled_polygon.js)
+                umbral_shadow_path: 'czml/' + iso + '.umbral_shadow.' + shadowFormat + '?r=' + __CACHE_KEY__,
+                penumbral_shadow_path: 'czml/' + iso + '.penumbral_shadow.' + shadowFormat + '?r=' + __CACHE_KEY__,
                 penumbral_track_path: 'czml/' + iso + '.penumbral_track.czml?r=' + __CACHE_KEY__,
             });
             isos.push(iso);

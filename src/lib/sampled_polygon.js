@@ -4,9 +4,12 @@
 // epoch) and each vertex's longitudes and latitudes as integer deltas (in 1/coord_scale
 // degrees). Version 1 is a single polygon with its fields at the top level; version 2 is a
 // document with a name and a list of such polygons (each optionally named). Any polygon may
-// have a granularity (radians). Mirrors
-// expand_sampled_polygon() in eclipsescraper/src/eclipsescraper/shadow.py.
+// have a granularity (radians). Version 3 is either packed into binary: given as an
+// ArrayBuffer (the file's bytes, whichever version it is), it's decoded first (see
+// decodeSampledPolygon()). Mirrors expand_sampled_polygon() in
+// eclipsescraper/src/eclipsescraper/shadow.py.
 export function expandSampledPolygon(compact) {
+    if (compact instanceof ArrayBuffer) { compact = decodeSampledPolygon(compact); }
     if (compact.format !== "eclipsetracks.sampled_polygon" || (compact.version !== 1 && compact.version !== 2)) {
         throw new Error("Not a version 1 or 2 sampled polygon");
     }
@@ -63,3 +66,94 @@ function expandPolygon(polygon, named, packets) {
     packets.push(packet);
 }
 
+
+// A sampled polygon file's bytes (an ArrayBuffer) as the document it holds: a version 1 or 2
+// JSON file as it is, a version 3 (packed) one as the version 2 document it packs. For the
+// packed format, see pack_sampled_polygon() in eclipsescraper's shadow.py, which this
+// mirrors (unpack_sampled_polygon()).
+export function decodeSampledPolygon(buffer) {
+    var bytes = new Uint8Array(buffer);
+    if (bytes[0] === 0x7b) { // "{": JSON
+        return JSON.parse(new TextDecoder().decode(bytes));
+    }
+    if (String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) !== "ETSP" || bytes[4] !== 3) {
+        throw new Error("Not a sampled polygon");
+    }
+    var length = new DataView(buffer).getUint32(5, true);
+    var header = JSON.parse(new TextDecoder().decode(bytes.subarray(9, 9 + length)));
+    var position = 9 + length;
+
+    // The next number: 7 bits a byte, least significant first, zigzag encoded (by
+    // arithmetic, not bit operations, which JavaScript does in 32 bits)
+    function number() {
+        var v = 0;
+        var scale = 1;
+        var byte;
+        do {
+            byte = bytes[position++];
+            v += (byte & 0x7f) * scale;
+            scale *= 128;
+        } while (byte >= 0x80);
+        return v % 2 === 0 ? v / 2 : -(v + 1) / 2;
+    }
+
+    var polygons = header.polygons.map(function(meta) {
+        var n = meta.samples;
+        var polygon = {};
+        Object.keys(meta).forEach(function(key) {
+            if (key !== "samples" && key !== "vertices") { polygon[key] = meta[key]; }
+        });
+        polygon.times = [];
+        var times = [];
+        var t = 0;
+        for (var k = 0; k < n; k++) {
+            var dt = number();
+            polygon.times.push(dt);
+            t += dt;
+            times.push(t);
+        }
+        ["lon", "lat"].forEach(function(key) {
+            var vertices = [];
+            for (var i = 0; i < meta.vertices; i++) {
+                vertices.push([]);
+                for (var k = 0; k < n; k++) {
+                    vertices[i].push(predict(vertices, i, times, k) + number());
+                }
+            }
+            polygon[key] = vertices.map(deltas);
+        });
+        return polygon;
+    });
+    if (position !== bytes.length) {
+        throw new Error("Packed sampled polygon has " + (bytes.length - position) + " bytes left over");
+    }
+    var document = {};
+    Object.keys(header).forEach(function(key) { document[key] = header[key]; });
+    document.version = 2;
+    document.polygons = polygons;
+    return document;
+}
+
+// a / b rounded to the nearest integer (halves up), for b > 0, as _divide() in shadow.py
+function divide(a, b) {
+    return Math.floor((a + Math.floor(b / 2)) / b);
+}
+
+// As _linear() and _predict() in shadow.py
+function linear(values, times, k) {
+    if (k === 0) { return 0; }
+    if (k === 1) { return values[0]; }
+    return values[k - 1] + divide((values[k - 1] - values[k - 2]) * (times[k] - times[k - 1]),
+        times[k - 1] - times[k - 2]);
+}
+
+function predict(vertices, i, times, k) {
+    if (k === 0) { return i ? vertices[i - 1][0] : 0; }
+    var prediction = linear(vertices[i], times, k);
+    if (i) { prediction += vertices[i - 1][k] - linear(vertices[i - 1], times, k); }
+    return prediction;
+}
+
+function deltas(values) {
+    return values.map(function(v, k) { return k ? v - values[k - 1] : v; });
+}
