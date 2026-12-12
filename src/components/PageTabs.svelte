@@ -7,7 +7,8 @@
     // In the vertical layout, the tabs also expand and collapse the panel (`expanded`): each
     // is labeled at its left, with the panel's icon at its right. The open tab (the current
     // page's, while expanded) collapses the panel. Either tab otherwise opens its page,
-    // expanding the panel (if the other's page was open, the pages swipe as usual).
+    // expanding the panel: the pages swipe as usual only if it was expanded already (from
+    // collapsed, it just unrolls, with the new page in it).
     import PanelTopClose from '@lucide/svelte/icons/panel-top-close';
     import PanelTopOpen from '@lucide/svelte/icons/panel-top-open';
     import { eclipses, eventTitle } from '../lib/eclipses.svelte.js';
@@ -22,10 +23,11 @@
     ]);
 
     function select(page) {
+        const swipe = !layout.vertical || expanded;
         if (layout.vertical) {
             expanded = !(expanded && navigation.page === page);
         }
-        navigation.go(page);
+        navigation.go(page, { swipe });
     }
 </script>
 

@@ -229,6 +229,8 @@ export function createGlobe(container, { fullscreenElement = container } = {}) {
     lastSelectedPosition = null;
     viewer.scene.postRender.addEventListener(updatePenumbralLevel);
     viewer.scene.postRender.addEventListener(updateSelectedPosition);
+    viewer.scene.postRender.addEventListener(repickParked);
+    mousePosition = null;
     eventClockSet = false;
     viewer.clock.onTick.addEventListener(syncClockState);
 
@@ -1053,23 +1055,54 @@ function pickedFeature(picked) {
 }
 
 // Picking renders the scene, so mouse moves are picked at most once per frame: the track
-// under the mouse in 'tracks' mode, or the event's feature in 'event' mode
+// under the mouse in 'tracks' mode, or the event's feature in 'event' mode. The mouse's last
+// position on the globe is kept (until it leaves), to pick again while it's still, as what's
+// under it moves (see repickParked()).
 let pendingMove = null;
+let mousePosition = null;
 function onMouseMove({ endPosition }) {
+    mousePosition = Cesium.Cartesian2.clone(endPosition, mousePosition ?? undefined);
+    pickAt(endPosition);
+}
+
+function pickAt(position) {
     const scheduled = pendingMove !== null;
-    pendingMove = Cesium.Cartesian2.clone(endPosition);
+    pendingMove = Cesium.Cartesian2.clone(position);
     if (scheduled) { return; }
     requestAnimationFrame(() => {
         const position = pendingMove;
         pendingMove = null;
         if (!viewer) { return; }
+        // Without hovering, this is a touch dragging the globe: nothing's hovered (only what's
+        // tapped is highlighted, one thing at a time)
+        if (noHover.matches) { return; }
         if (mode === 'tracks') {
-            // Without hovering, this is a touch dragging the globe: nothing's hovered
-            if (!noHover.matches) { setHovered(trackAt(position)); }
+            setHovered(trackAt(position));
         } else {
             setHoveredFeature(featureAt(position));
         }
     });
+}
+
+// After each frame: with the mouse still on the globe, what's under it changes as the
+// shadows animate, or the camera moves on its own (flying, or drifting after a drag), so
+// it's picked again, at most every REPICK_MS, while the clock's time or the camera's view
+// has changed since it last was
+const REPICK_MS = 100;
+let lastRepick = 0;
+const repickedTime = new Cesium.JulianDate();
+const repickedView = new Cesium.Matrix4();
+function repickParked() {
+    if (!viewer || !mousePosition || pendingMove || noHover.matches) { return; }
+    const now = performance.now();
+    if (now - lastRepick < REPICK_MS) { return; }
+    const time = viewer.clock.currentTime;
+    const view = viewer.scene.camera.viewMatrix;
+    if (Cesium.JulianDate.equals(time, repickedTime) && Cesium.Matrix4.equals(view, repickedView)) { return; }
+    lastRepick = now;
+    Cesium.JulianDate.clone(time, repickedTime);
+    Cesium.Matrix4.clone(view, repickedView);
+    pickAt(mousePosition);
 }
 
 // Clicking an event's feature selects it, or, if it's selected already, unselects it;
@@ -1082,6 +1115,7 @@ function onEventClick({ position }) {
 // Leaving the globe (e.g. for the side panel) leaves any track or feature
 function onMouseLeave() {
     pendingMove = null;
+    mousePosition = null;
     if (!viewer) { return; }
     setHovered(null);
     setHoveredFeature(null);
@@ -1162,7 +1196,8 @@ function reportHovered() {
     onHoverFeature?.(shown ? features.get(hoveredFeature).label() : null);
 }
 
-// A feature is highlighted while it's hovered or selected (so up to two are at once)
+// A feature is highlighted while it's hovered or selected (so up to two are at once with a
+// mouse; without hovering, only the selected one is)
 function applyHighlight(entity) {
     features.get(entity)?.highlight(entity === hoveredFeature || entity === selected?.entity);
 }

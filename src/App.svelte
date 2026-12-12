@@ -116,12 +116,13 @@
     let selectedFeature = $state.raw(null);
     let selectedAnchor = $state.raw(null);
 
-    // A track clicked on the globe, or explored from its tooltip, opens its event's page:
-    // in the vertical layout, expanding the panel to show it
+    // A track clicked on the globe, or explored from its tooltip, opens its event's page: in
+    // the vertical layout, behind the collapsed panel (without the pages' swipe, unseen), so
+    // the event shows on the globe
     function openEvent(iso) {
         eclipses.select(iso);
-        navigation.go('event');
-        if (layout.vertical) { panelExpanded = true; }
+        navigation.go('event', { swipe: !layout.vertical });
+        if (layout.vertical) { panelExpanded = false; }
     }
 
     // The title's banner, at the scale for the screen's pixel density, dimmed a little for
@@ -134,9 +135,11 @@
     const WIDE_BANNER = banner(`url("${banner2x}") 1x, url("${banner4x}") 2x`);
 
     // Pages swipe sideways, the panel's width: deeper pages come in from the right, and back
-    // toward the root from the left
+    // toward the root from the left. Unless the move says not to (see navigation.go()): then
+    // the new page just replaces the old.
     let panelWidth = $state(320);
-    const swipe = sign => ({ x: sign * panelWidth * navigation.direction, opacity: 1, duration: 250, easing: cubicOut });
+    const swipe = sign => ({ x: sign * panelWidth * navigation.direction, opacity: 1,
+                             duration: navigation.swipe ? 250 : 0, easing: cubicOut });
 
     // Keep the globe's layers in step with their toggles
     $effect(() => {
@@ -220,11 +223,16 @@
 </div>
 
 <!-- Tooltips for what's on the globe, while it's in sight (not covered by the vertical
-     layout's expanded panel) -->
+     layout's expanded panel): one at a time. Hovering something other than what's selected
+     shows its tooltip in place of the selected one's, which comes back (where it was) once
+     the mouse leaves it. -->
 {#if !(layout.vertical && panelExpanded)}
+    {@const hovered = navigation.page === 'find' ? hoveredIso : hoveredFeature}
     <GlobeTooltip iso={navigation.page === 'find' ? hoveredIso : null}
                   feature={navigation.page === 'find' ? null : hoveredFeature} />
-    <GlobeTooltip iso={navigation.page === 'find' ? selectedIso : null}
-                  feature={navigation.page === 'find' ? null : selectedFeature}
-                  anchor={selectedAnchor} onExplore={openEvent} />
+    {#if !hovered}
+        <GlobeTooltip iso={navigation.page === 'find' ? selectedIso : null}
+                      feature={navigation.page === 'find' ? null : selectedFeature}
+                      anchor={selectedAnchor} onExplore={openEvent} />
+    {/if}
 {/if}

@@ -7,7 +7,12 @@
     // there; with an anchor of null, it's hidden. An anchored track's tooltip, given
     // `onExplore`, also has a button opening its event (onExplore hears its iso): it takes
     // the pointer, where other tooltips let it through to the globe.
+    //
+    // Without a mouse (see lib/layout.svelte.js), an anchored tooltip goes in the globe's top
+    // left corner instead, inset like Cesium's buttons in its top right, and stays there
+    // however the anchor moves, even out of sight.
     import { eclipses, eventTitle } from '../lib/eclipses.svelte.js';
+    import { layout } from '../lib/layout.svelte.js';
     import ActionButton from './ActionButton.svelte';
     import EclipseGlyph from './EclipseGlyph.svelte';
     import TrackMap from './track_map/TrackMap.svelte';
@@ -15,7 +20,9 @@
     let { iso = null, feature = null, anchor = undefined, onExplore = null } = $props();
 
     const event = $derived(iso ? eclipses.events[iso] : null);
-    const explore = $derived(event && anchor && onExplore);
+    const cornered = $derived(layout.touch && anchor !== undefined);
+    const shown = $derived((event || feature) && (cornered || anchor !== null));
+    const explore = $derived(event && (cornered || anchor) && onExplore);
 
     // Offset from the pointer, below and right of it, flipped to its other side where it
     // would run past the screen's right edge, or the globe's bottom: the top of Cesium's
@@ -24,13 +31,18 @@
     // footer, in the vertical layout). Never past the globe's top either.
     const OFFSET = 16;
     const MARGIN = 8;
+    // Cesium's buttons' inset from the globe's top right corner
+    const CORNER_INSET = 5;
     let mouse = $state({ x: 0, y: 0 });
     // Its size, measured once it's shown, and again whenever its content changes it
     let width = $state(0);
     let height = $state(0);
     const position = $derived.by(() => {
-        const pointer = anchor ?? mouse;
         const globe = document.querySelector('.cesium-viewer')?.getBoundingClientRect();
+        if (cornered) {
+            return { x: (globe?.left ?? 0) + CORNER_INSET, y: (globe?.top ?? 0) + CORNER_INSET };
+        }
+        const pointer = anchor ?? mouse;
         const below = [...document.querySelectorAll('.cesium-viewer-bottom, [data-globe-bottom]')]
             .map(element => element.getBoundingClientRect().top);
         const top = (globe?.top ?? 0) + MARGIN;
@@ -44,7 +56,7 @@
 <!-- Tracked all the time, so a tooltip appears in the right place -->
 <svelte:window onpointermove={e => (mouse = { x: e.clientX, y: e.clientY })} />
 
-{#if (event || feature) && anchor !== null}
+{#if shown}
     <div bind:offsetWidth={width} bind:offsetHeight={height} role="tooltip"
          style:transform="translate({position.x}px, {position.y}px)"
          class="{explore ? '' : 'pointer-events-none'} fixed top-0 left-0 z-20 rounded-base border border-surface-800

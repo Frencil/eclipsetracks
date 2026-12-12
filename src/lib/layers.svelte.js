@@ -1,7 +1,8 @@
 // Which of an event's layers are shown on the globe (named for what they are whatever the
 // eclipse: the central shadow is the umbra, the antumbra or, for a hybrid, both; the
 // partial shadow is the penumbra) (see setLayerVisible() in globe.js).
-// The same for every event: hiding the shadow keeps it hidden on the next event too.
+// The same for every event: hiding the shadow keeps it hidden on the next event too. Every
+// layer starts shown but the penumbral track (excluded by the penumbral shadow).
 // `available` says whether an event has a layer; `planned` layers aren't built yet, and are
 // listed (disabled) to hold their place. Showing a layer hides those it `excludes` (the
 // penumbral track and shadow show the same thing two ways: one at a time is enough). `layerLoading` says which are still being
@@ -16,7 +17,7 @@ export const LAYERS = [
       excludes: ['penumbralShadow'] },
 ];
 
-export const layerVisibility = $state(Object.fromEntries(LAYERS.filter(l => !l.planned).map(({ name }) => [name, !name.startsWith('penumbral')])));
+export const layerVisibility = $state(Object.fromEntries(LAYERS.filter(l => !l.planned).map(({ name }) => [name, name !== 'penumbralTrack'])));
 
 export const layerLoading = $state(Object.fromEntries(LAYERS.map(({ name }) => [name, false])));
 
