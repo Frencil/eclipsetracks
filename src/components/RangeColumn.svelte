@@ -2,7 +2,7 @@
     // The range column: a column up the globe's left edge, styled like the side panel's,
     // `width` wide, from `top` (below the side panel's collapse button, beside the globe) down
     // to `bottom` (the clock's block, while it's shown), in pixels. In it, a vertical range
-    // slider (see VerticalRange), earliest at the top:
+    // slider (see RangeSlider), earliest at the top:
     //
     // - On Find Eclipse Tracks, the date range, in years: the same as the Date Range filter's
     //   (both set filters' years, so they're always in step).
@@ -14,11 +14,14 @@
     //   window handle lights up with its window handle on the globe (see globeWindowHandles).
     import { clockState, formatHHMM, globeWindowHandles, MIN_WINDOW, nowHandleActive, parseHHMM, setNowHandle } from '../lib/clock.svelte.js';
     import { eclipses } from '../lib/eclipses.svelte.js';
-    import { filters } from '../lib/filters.svelte.js';
+    import { filters, yearSliders } from '../lib/filters.svelte.js';
     import { setClockNow, setClockWindow } from '../lib/globe.js';
-    import VerticalRange from './VerticalRange.svelte';
+    import RangeSlider from './RangeSlider.svelte';
 
     let { page, width, top = 0, bottom = 0 } = $props();
+
+    // A window handle on the globe (its end: 0, 1 or null), as the slider's part for it
+    const handlePart = end => (end === null ? null : 'handle' + end);
 
     const parseYear = text => (/^\s*-?\d+\s*$/.test(text) ? Number.parseInt(text, 10) : null);
 </script>
@@ -32,17 +35,19 @@
         <div class="pointer-events-none absolute -top-px -right-px h-px bg-surface-800" style:left="{top}px"></div>
     {/if}
     {#if page === 'find' && eclipses.firstYear !== null}
-        <VerticalRange min={eclipses.firstYear} max={eclipses.lastYear}
+        <RangeSlider min={eclipses.firstYear} max={eclipses.lastYear}
                      value={[filters.fromYear ?? eclipses.firstYear, filters.toYear ?? eclipses.lastYear]}
                      onChange={(from, to) => filters.setYears(from, to)}
-                     parse={parseYear} labels={['First year', 'Last year']} />
+                     parse={parseYear} labels={['First year', 'Last year']}
+                     linkedHovered={yearSliders.filter.hovered} linkedDragging={yearSliders.filter.dragging}
+                     onParts={parts => (yearSliders.column = parts)} />
     {:else if page === 'event' && clockState.shown}
-        <VerticalRange min={clockState.eventStart} max={clockState.eventEnd}
+        <RangeSlider min={clockState.eventStart} max={clockState.eventEnd}
                      value={[clockState.windowStart, clockState.windowEnd]} step={60 * 1000} minSpan={MIN_WINDOW}
                      onChange={setClockWindow} format={formatHHMM} parse={parseHHMM}
                      marker={clockState.now} onMarker={setClockNow} markerActive={nowHandleActive()}
                      onMarkerHover={hovered => setNowHandle('column', 'hovered', hovered)}
                      onMarkerDrag={dragging => setNowHandle('column', 'dragging', dragging)}
-                     linkedHovered={globeWindowHandles.hovered} linkedDragging={globeWindowHandles.dragging} labels={['Window start', 'Window end']} />
+                     linkedHovered={handlePart(globeWindowHandles.hovered)} linkedDragging={handlePart(globeWindowHandles.dragging)} labels={['Window start', 'Window end']} />
     {/if}
 </div>

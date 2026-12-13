@@ -13,7 +13,7 @@
 // - Now (`now`): the clock's time, always within the window.
 // - The timeline: the row of the clock's controls (ClockControls), the window, ticked.
 // - The range column: the column up the globe's left edge (RangeColumn), a vertical range
-//   slider (VerticalRange) of the event span, with the window's ends as handles and a bar
+//   slider (RangeSlider) of the event span, with the window's ends as handles and a bar
 //   between them, to drag the window by. (On Find Eclipse Tracks, it's the years instead.)
 // - The now handles: the timeline's playhead, the range column's marker and, on the globe,
 //   the umbral shadow (see nowHandle).

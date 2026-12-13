@@ -93,7 +93,7 @@
         if (!event) { return; }
         untrack(() => {
             const reshown = showEvent(event, {
-                flyTo: fromPage !== 'find',
+                flyTo: fromPage !== 'find' || flyToOpened,
                 onHover: label => (hoveredFeature = label),
                 onSelect: label => (selectedFeature = label),
                 onSelectedMove: position => (selectedAnchor = position),
@@ -105,6 +105,7 @@
                 '?show=' + event.iso + (firstEvent ? document.location.hash : reshown ? viewHash() : '')
             );
             firstEvent = false;
+            flyToOpened = false;
             window._paq?.push(['trackPageView', '[Eclipse ISO] ' + event.iso]);
         });
     });
@@ -124,8 +125,12 @@
 
     // A track clicked on the globe, or explored from its tooltip, opens its event's page: in
     // the vertical layout, behind the collapsed panel (without the pages' swipe, unseen), so
-    // the event shows on the globe
-    function openEvent(iso) {
+    // the event shows on the globe. From Find Eclipse Tracks, the camera stays where it is
+    // (the track's in view), unless it's opened from elsewhere (`flyTo`: the list of
+    // matching tracks), when it flies to the event, as from any other page.
+    let flyToOpened = false;
+    function openEvent(iso, { flyTo = false } = {}) {
+        flyToOpened = flyTo;
         eclipses.select(iso);
         navigation.go('event', { swipe: !layout.vertical });
         if (layout.vertical) { panelExpanded = false; }
@@ -178,7 +183,7 @@
             <div class="col-start-1 row-start-1 overflow-y-auto {layout.vertical ? '' : 'bg-surface-950'}"
                  in:fly={swipe(1)} out:fly={swipe(-1)}>
                 {#if navigation.page === 'find'}
-                    <FindPage onShowGlobe={() => (panelExpanded = false)} />
+                    <FindPage onShowGlobe={() => (panelExpanded = false)} onOpenEvent={iso => openEvent(iso, { flyTo: true })} />
                 {:else}
                     <EventPage onShowGlobe={() => (panelExpanded = false)} />
                 {/if}

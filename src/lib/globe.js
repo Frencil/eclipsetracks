@@ -1504,11 +1504,26 @@ function onTrackClick({ position }) {
     }
 }
 
+// The track highlighted on the globe: the one hovered there, or else the one hovered in the
+// list of matching tracks (see setListedTrack()), or else the selected one
+function highlightTracks() {
+    manyTracks?.highlight(hoveredIso ?? listedIso ?? selectedTrack?.iso ?? null);
+}
+
+// Highlight a track (by iso; null for none) for its row in the list of matching tracks
+// (see MatchingList), hovered: only highlighted, with no tooltip
+let listedIso = null;
+export function setListedTrack(iso) {
+    if (iso === listedIso) { return; }
+    listedIso = iso;
+    if (viewer) { highlightTracks(); }
+}
+
 // Highlight a track by iso (null for none), or, while none is, the selected one
 function setHovered(iso) {
     if (iso === hoveredIso) { return; }
     hoveredIso = iso;
-    manyTracks.highlight(iso ?? selectedTrack?.iso ?? null);
+    highlightTracks();
     updateCursor();
     onHoverTrack?.(iso);
 }
@@ -1524,7 +1539,7 @@ let selectedTrack = null; // { iso, point: Cartesian3 | undefined }
 function setSelectedTrack(iso, position) {
     if (iso === (selectedTrack?.iso ?? null)) { return; }
     selectedTrack = iso ? { iso, point: (position && surfaceAt(position)) ?? undefined } : null;
-    manyTracks?.highlight(hoveredIso ?? iso);
+    highlightTracks();
     onSelectTrack?.(iso);
     updateSelectedPosition();
 }
