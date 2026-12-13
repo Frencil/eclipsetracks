@@ -4,6 +4,7 @@
 import { GlobeFade } from './globe_fade.js';
 import { ManyTracks } from './many_tracks.js';
 import { PenumbralTrack } from './penumbral_track.js';
+import { decorateToolbar } from './toolbar.js';
 import { UmbralTrack } from './umbral_track.js';
 import { MovingAreas } from './moving_areas.js';
 import { clockState } from './clock.svelte.js';
@@ -173,8 +174,10 @@ export function createGlobe(container, { fullscreenElement = container } = {}) {
         // and clicking a track in 'tracks' mode opens its event
         infoBox: false,
         selectionIndicator: false,
-        // The event's clock has controls of the page's own instead (see clock.svelte.js)
+        // The event's clock has controls of the page's own instead (see clock.svelte.js), and
+        // the toolbar a place search of ours (see toolbar.js)
         animation: false,
+        geocoder: false,
         timeline: false,
         fullscreenElement,
     });
@@ -183,6 +186,8 @@ export function createGlobe(container, { fullscreenElement = container } = {}) {
     viewer.screenSpaceEventHandler.setInputAction(onEventClick, Cesium.ScreenSpaceEventType.LEFT_CLICK);
     viewer.screenSpaceEventHandler.removeInputAction(Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
     viewer.terrainProvider = flatTerrain;
+    // Our place search and icons in Cesium's toolbar (see toolbar.js)
+    const undecorateToolbar = decorateToolbar(viewer);
 
     // A new viewer has nothing loaded, whatever an earlier one had (development's hot
     // updates can replace the viewer)
@@ -244,6 +249,7 @@ export function createGlobe(container, { fullscreenElement = container } = {}) {
     updateCursor();
 
     return () => {
+        undecorateToolbar();
         trackInput.destroy();
         trackInput = null;
         viewer.canvas.removeEventListener('mouseleave', onMouseLeave);
@@ -1106,10 +1112,17 @@ function repickParked() {
 }
 
 // Clicking an event's feature selects it, or, if it's selected already, unselects it;
-// clicking anywhere else unselects any
+// clicking anywhere else unselects any. Clicking the umbral track also takes the event's
+// clock to when the umbral shadow's centred on the point of its central line nearest the
+// click (where its document says: see UmbralTrack.timeNear()), playing or paused as it was.
 function onEventClick({ position }) {
     const entity = featureAt(position);
     setSelectedFeature(entity && entity !== selected?.entity ? entity : null, position);
+    const track = layers.umbralTrack.drawn;
+    if (entity && entity === track?.feature) {
+        const time = track.timeNear(surfaceAt(position));
+        if (time !== null) { setClockTime(time); }
+    }
 }
 
 // Leaving the globe (e.g. for the side panel) leaves any track or feature

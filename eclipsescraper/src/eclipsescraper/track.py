@@ -384,13 +384,26 @@ class EclipseTrack:
         if ratios:
             packets.append(Packet(id="track_properties_%s" % iso,
                                   properties={"diameterRatio": [min(ratios), max(ratios)]}))
-        for line_id, degrees, rgba in (
-            ("track_north_line", north_polyline_degrees, TRACK_LIMIT_RGBA),
-            ("track_central_line", central_polyline_degrees, TRACK_CENTRAL_RGBA),
-            ("track_south_line", south_polyline_degrees, TRACK_LIMIT_RGBA),
+        # The central line's points with their times, where they're known (see
+        # umbral_track_lines()): {"epoch": UTC, "samples": [seconds after it, lon, lat, ...]},
+        # for the site to find when the shadow's centred on any point along it
+        axis = (lines or {}).get('axis') or []
+        central_properties = None
+        if len(axis) > 1:
+            epoch = axis[0][0]
+            central_properties = {"axis": {
+                "epoch": epoch.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
+                "samples": [v for t, lon, lat in axis
+                            for v in (round((t - epoch).total_seconds(), 2), round(lon, 4), round(lat, 4))],
+            }}
+        for line_id, degrees, rgba, properties in (
+            ("track_north_line", north_polyline_degrees, TRACK_LIMIT_RGBA, None),
+            ("track_central_line", central_polyline_degrees, TRACK_CENTRAL_RGBA, central_properties),
+            ("track_south_line", south_polyline_degrees, TRACK_LIMIT_RGBA, None),
         ):
             if len(degrees) < 6:  # under two points: no line
                 continue
+            extra = {"properties": properties} if properties else {}
             packets.append(
                 Packet(
                     id="%s_%s" % (line_id, iso),
@@ -401,6 +414,7 @@ class EclipseTrack:
                         material=PolylineMaterial(solidColor=solid(rgba)),
                         positions=PositionList(cartographicDegrees=degrees),
                     ),
+                    **extra,
                 )
             )
 

@@ -24,7 +24,7 @@
             <h3>
                 <button type="button" id="filter-{id}-heading" aria-expanded={expanded} aria-controls="filter-{id}"
                         onclick={() => (open = expanded ? null : id)}
-                        class="flex w-full items-center justify-between px-4 py-3 text-sm font-semibold
+                        class="hover-accent flex w-full items-center justify-between px-4 py-3 text-sm font-semibold
                                transition-colors hover:bg-surface-900
                                {applied() ? 'text-surface-200' : 'text-surface-500'}">
                     {title}

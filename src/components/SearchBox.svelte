@@ -1,0 +1,148 @@
+<script>
+    // The globe's place search, first in its toolbar's group of buttons (mounted there by
+    // lib/toolbar.js), in place of Cesium's Geocoder widget, working as it did: a button
+    // that, as a toggle, opens a box to type a place in (unrolling leftward from it) or, open
+    // already, closes it (cleared). As the place is typed, suggestions show below it, to
+    // pick with the mouse or the arrow keys and Enter (hanging from the box, squared off like
+    // the toolbar's other panels); Enter without one picked searches for
+    // what's typed. Either way, the camera flies to the place, and the box shows its name.
+    // Escape closes the box. So does pressing another of the toolbar's buttons (so only one
+    // thing the toolbar opens is open at a time), or anything else while it's empty.
+    // `search` finds places, and flies to them (see lib/place_search.js).
+    import LoaderCircle from '@lucide/svelte/icons/loader-circle';
+    import Search from '@lucide/svelte/icons/search';
+    import { onMount, tick } from 'svelte';
+
+    let { search } = $props();
+
+    // How long typing pauses before suggestions are looked up, in milliseconds
+    const SUGGEST_DELAY = 300;
+
+    let root;
+    let input;
+    let open = $state(false);
+    let text = $state('');
+    let suggestions = $state.raw([]);
+    let active = $state(-1); // the suggestion picked with the arrow keys, if any
+    let searching = $state(false);
+    let suggestTimer = null;
+
+    async function openBox() {
+        open = true;
+        await tick();
+        input?.focus();
+    }
+    function close() {
+        open = false;
+        text = '';
+        hideSuggestions();
+        search.clear();
+        searching = false;
+        input?.blur();
+    }
+    function hideSuggestions() {
+        clearTimeout(suggestTimer);
+        suggestions = [];
+        active = -1;
+    }
+
+    function onInput(event) {
+        hideSuggestions();
+        const query = event.currentTarget.value;
+        suggestTimer = setTimeout(async () => {
+            const found = await search.suggest(query);
+            if (open && query === text) { suggestions = found; }
+        }, SUGGEST_DELAY);
+    }
+
+    async function go(place) {
+        hideSuggestions();
+        text = place.displayName;
+        await search.flyTo(place);
+    }
+    async function submit() {
+        if (active >= 0) { return go(suggestions[active]); }
+        const query = text;
+        if (!query.trim()) { return; }
+        hideSuggestions();
+        searching = true;
+        const place = await search.search(query);
+        if (!searching || query !== text) { return; }
+        searching = false;
+        if (place) { await go(place); }
+    }
+
+    function onKeyDown(event) {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            if (!suggestions.length) { return; }
+            const step = event.key === 'ArrowDown' ? 1 : -1;
+            active = (active + step + suggestions.length + 1) % (suggestions.length + 1);
+            if (active === suggestions.length) { active = -1; }
+        } else if (event.key === 'Enter') {
+            submit();
+        } else if (event.key === 'Escape') {
+            close();
+        } else {
+            return;
+        }
+        event.preventDefault();
+    }
+
+    // Pressing anywhere else: closes the box if it's another of the toolbar's buttons, or the
+    // box is empty; otherwise just hides the suggestions
+    onMount(() => {
+        const onPointerDown = event => {
+            if (!open || root.contains(event.target)) { return; }
+            if (event.target.closest?.('.cesium-viewer-toolbar') || !text.trim()) {
+                close();
+            } else {
+                hideSuggestions();
+            }
+        };
+        document.addEventListener('pointerdown', onPointerDown, true);
+        return () => {
+            document.removeEventListener('pointerdown', onPointerDown, true);
+            clearTimeout(suggestTimer);
+            search.clear();
+        };
+    });
+</script>
+
+<!-- 40px square in the group, the box hanging out leftward from under the button. Its outer
+     (bottom left) corner is rounded, as the group's first: the button's, or, open, the
+     box's. -->
+<div bind:this={root} class="et-search relative size-10 shrink-0">
+    <input bind:this={input} bind:value={text} type="text" enterkeyhint="search" placeholder="Enter an address or landmark..."
+           aria-label="Search for a place" autocomplete="off" spellcheck="false" tabindex={open ? 0 : -1}
+           oninput={onInput} onkeydown={onKeyDown}
+           class="absolute top-0 right-0 h-10 rounded-bl-base border-b border-l border-surface-800 bg-surface-950
+                  text-sm text-surface-200 outline-none transition-[width,padding] duration-200 ease-out
+                  placeholder:text-surface-500 {open ? 'pr-13 pl-3' : 'pointer-events-none border-transparent p-0'}"
+           style:width={open ? 'min(260px, calc(100vw - 216px - var(--clock-bar, 0px)))' : '0px'} />
+    <button type="button" onclick={() => (open ? close() : openBox())}
+            aria-label={open ? 'Close search' : 'Search for a place'} title={open ? 'Close search' : 'Search for a place'}
+            aria-expanded={open}
+            class="hover-accent relative flex size-10 items-center justify-center border-b border-l border-surface-800
+                   bg-surface-950 hover:bg-surface-800 {open ? 'text-warning-500' : 'rounded-bl-base text-surface-200'}">
+        {#if searching}
+            <LoaderCircle size={20} class="animate-spin" aria-hidden="true" />
+        {:else}
+            <Search size={20} aria-hidden="true" />
+        {/if}
+    </button>
+    {#if open && suggestions.length}
+        <ul role="listbox" aria-label="Places"
+            class="absolute top-full right-0 overflow-hidden rounded-bl-base border-x border-b border-surface-800
+                   bg-surface-950 py-1 text-sm text-surface-200"
+            style:width="min(260px, calc(100vw - 216px - var(--clock-bar, 0px)))">
+            {#each suggestions as place, i (i)}
+                <li role="option" aria-selected={i === active}>
+                    <button type="button" onclick={() => go(place)} onpointerenter={() => (active = i)}
+                            class="w-full px-3 py-1.5 text-left {i === active ? 'bg-surface-800 text-warning-500' : ''}">
+                        {place.displayName}
+                    </button>
+                </li>
+            {/each}
+        </ul>
+    {/if}
+</div>

@@ -1,7 +1,7 @@
 import json
 import unittest
 from unittest import mock
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from eclipsescraper import EclipseTrack, main
@@ -184,6 +184,19 @@ Universal  Northern Limit      Southern Limit       Central Line     Diam.  Sun 
         self.assertNotIn('track_central_line_2027-02-06', packets)
         self.assertEqual(packets['track_length_fill_2027-02-06']['polygon']['positions']['cartographicDegrees'],
                          [0, 0, 0, 5, 1, 0, 10, 0, 0, 5, -1, 0])
+
+    def test_czml_with_axis(self):
+        # The central line's points with their times go on its packet, as seconds after the first
+        track = EclipseTrack(date(2027, 2, 6))
+        track.loadFromRawHTML(read_fixture('SE2027Feb06Apath.html'))
+        t0 = datetime(2027, 2, 6, 14, 0, 0, 250000)
+        lines = {'north': [(0, 1), (10, 1)], 'central': [(0, 0), (10, 0)], 'south': [(0, -1), (10, -1)],
+                 'start': [], 'end': [],
+                 'axis': [(t0, 0, 0), (t0 + timedelta(seconds=30), 5.123456, 0.5), (t0 + timedelta(seconds=60), 10, 0)]}
+        packets = {p['id']: p for p in json.loads(track.czml(lines=lines).dumps())}
+        self.assertEqual(packets['track_central_line_2027-02-06']['properties']['axis'],
+                         {'epoch': '2027-02-06T14:00:00.250Z', 'samples': [0, 0, 0, 30, 5.1235, 0.5, 60, 10, 0]})
+        self.assertNotIn('properties', packets['track_north_line_2027-02-06'])
 
 
 class CommandLineTestCase(unittest.TestCase):

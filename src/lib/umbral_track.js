@@ -22,6 +22,10 @@
 //
 // The fill is lighter than the document's (FILL_ALPHA), so the umbral shadow stands out
 // over it; highlighted, it takes the document's opacity.
+//
+// Where the document gives the central line's points with their times (its "axis": see the
+// scraper's track.py), the track can say when the shadow's centred on the point of the
+// central line nearest any point (see timeNear()).
 
 import { stripPieces } from './strips.js';
 
@@ -40,6 +44,7 @@ export class UmbralTrack {
     #highlighted = false;
     #dirty = false; // whether the fill's colour has changed since it was last applied
     #fillIds = []; // its pieces' pick ids
+    #axis = null; // the central line's points with their times: { points: [Cartesian3], times: [ms] }
 
     // The fill's outline (Cartesian3s on the ellipsoid), or null
     outline = null;
@@ -99,6 +104,18 @@ export class UmbralTrack {
             }));
         }
 
+        const axis = czml.find(packet => packet.id?.startsWith('track_central_line_'))?.properties?.axis;
+        if (axis?.samples?.length >= 6) {
+            const epoch = Date.parse(axis.epoch);
+            const points = [];
+            const times = [];
+            for (let i = 0; i + 2 < axis.samples.length; i += 3) {
+                times.push(epoch + axis.samples[i] * 1000);
+                points.push(Cesium.Cartesian3.fromDegrees(axis.samples[i + 1], axis.samples[i + 2]));
+            }
+            if (times.every(Number.isFinite)) { this.#axis = { points, times }; }
+        }
+
         const centralDegrees = central?.positions?.cartographicDegrees;
         if (centralDegrees) {
             this.#addLine({ umbralTrack: 'central' }, Cesium.Cartesian3.fromDegreesArrayHeights(centralDegrees),
@@ -134,6 +151,33 @@ export class UmbralTrack {
         if (on === this.#highlighted) { return; }
         this.#highlighted = on;
         this.#dirty = true;
+    }
+
+    // When (milliseconds since the epoch) the shadow's centred on the point of the central
+    // line nearest a point (a Cartesian3), or null where the document doesn't say (see
+    // above). The line's points are seconds apart, so it's taken as straight between them
+    // (and the shadow as going steadily along it), the point projected onto it.
+    timeNear(point) {
+        if (!this.#axis || !point) { return null; }
+        const { points, times } = this.#axis;
+        const segment = new Cesium.Cartesian3();
+        const offset = new Cesium.Cartesian3();
+        let best = Infinity;
+        let time = null;
+        for (let i = 0; i + 1 < points.length; i++) {
+            Cesium.Cartesian3.subtract(points[i + 1], points[i], segment);
+            Cesium.Cartesian3.subtract(point, points[i], offset);
+            const length2 = Cesium.Cartesian3.magnitudeSquared(segment);
+            const f = length2 > 0
+                ? Math.min(1, Math.max(0, Cesium.Cartesian3.dot(offset, segment) / length2)) : 0;
+            Cesium.Cartesian3.multiplyByScalar(segment, f, segment);
+            const distance = Cesium.Cartesian3.distanceSquared(offset, segment);
+            if (distance < best) {
+                best = distance;
+                time = times[i] + f * (times[i + 1] - times[i]);
+            }
+        }
+        return time;
     }
 
     // Whether what the scene picked at a point on the screen is the track (its fill or lines)

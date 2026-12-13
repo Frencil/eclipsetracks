@@ -9,8 +9,8 @@
     // the pointer, where other tooltips let it through to the globe.
     //
     // Without a mouse (see lib/layout.svelte.js), an anchored tooltip goes in the globe's top
-    // left corner instead, inset like Cesium's buttons in its top right, and stays there
-    // however the anchor moves, even out of sight.
+    // left corner instead, CORNER_INSET in from the globe's top and the time range's column
+    // up its left edge, and stays there however the anchor moves, even out of sight.
     import { eclipses, eventTitle } from '../lib/eclipses.svelte.js';
     import { layout } from '../lib/layout.svelte.js';
     import ActionButton from './ActionButton.svelte';
@@ -28,19 +28,20 @@
     // would run past the screen's right edge, or the globe's bottom: the top of Cesium's
     // credits, or of the clock's controls (marked data-globe-bottom: see ClockControls), with
     // a margin, so it never covers them, or anything below the globe (the side panel's
-    // footer, in the vertical layout). Never past the globe's top either.
+    // footer, in the vertical layout). Never past the globe's top, or over the time range's
+    // column, either.
     const OFFSET = 16;
     const MARGIN = 8;
-    // Cesium's buttons' inset from the globe's top right corner
-    const CORNER_INSET = 5;
+    const CORNER_INSET = 12;
     let mouse = $state({ x: 0, y: 0 });
     // Its size, measured once it's shown, and again whenever its content changes it
     let width = $state(0);
     let height = $state(0);
     const position = $derived.by(() => {
         const globe = document.querySelector('.cesium-viewer')?.getBoundingClientRect();
+        const left = document.querySelector('[data-time-range]')?.getBoundingClientRect().right ?? globe?.left ?? 0;
         if (cornered) {
-            return { x: (globe?.left ?? 0) + CORNER_INSET, y: (globe?.top ?? 0) + CORNER_INSET };
+            return { x: left + CORNER_INSET, y: (globe?.top ?? 0) + CORNER_INSET };
         }
         const pointer = anchor ?? mouse;
         const below = [...document.querySelectorAll('.cesium-viewer-bottom, [data-globe-bottom]')]
@@ -49,7 +50,7 @@
         const bottom = Math.min(globe?.bottom ?? window.innerHeight, ...below) - MARGIN;
         const x = pointer.x + OFFSET + width > window.innerWidth ? pointer.x - OFFSET - width : pointer.x + OFFSET;
         const y = pointer.y + OFFSET + height > bottom ? pointer.y - OFFSET - height : pointer.y + OFFSET;
-        return { x: Math.max(0, x), y: Math.max(top, Math.min(y, bottom - height)) };
+        return { x: Math.max(left, x), y: Math.max(top, Math.min(y, bottom - height)) };
     });
 </script>
 

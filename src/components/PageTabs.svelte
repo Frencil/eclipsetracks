@@ -41,7 +41,7 @@
                     title={open ? 'Collapse panel' : undefined}
                     onclick={() => select(page)}
                     class="flex min-w-0 items-center justify-between gap-2 py-3 pr-3 pl-4 text-sm
-                           {current ? 'bg-surface-900 text-warning-300' : ''} hover:bg-surface-900
+                           {current ? 'bg-surface-900 text-warning-300' : 'hover-accent'} hover:bg-surface-900
                            {i ? 'border-l border-surface-800' : ''}">
                 <span class="truncate">{label}</span>
                 {#if open}
@@ -54,7 +54,7 @@
             <button type="button" aria-current={current ? 'page' : undefined}
                     onclick={() => select(page)}
                     class="truncate px-2 py-3 text-center text-sm
-                           {current ? 'cursor-default bg-surface-900 text-warning-300' : 'hover:bg-surface-900'}
+                           {current ? 'cursor-default bg-surface-900 text-warning-300' : 'hover-accent hover:bg-surface-900'}
                            {i ? 'border-l border-surface-800' : ''}">{label}</button>
         {/if}
     {/each}

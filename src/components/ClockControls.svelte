@@ -5,8 +5,8 @@
     // play/pause button and the speed; beside it, lower, the timeline: the event's span, with
     // ticks, to scrub through. In the vertical layout (on a phone, most likely), everything's
     // a little bigger, to be easier to touch. `barHeight` is the timeline's height, and
-    // `blockWidth` the block's width (bound), for placing Cesium's credits above and beside
-    // them. The timeline leaves room at its right end for Cesium's fullscreen button, which
+    // `blockWidth` and `blockHeight` the block's size (bound), for placing Cesium's credits
+    // above and beside them, and ending the time range's column above the block. The timeline leaves room at its right end for Cesium's fullscreen button, which
     // is restyled to match (see app.css).
     import Minus from '@lucide/svelte/icons/minus';
     import Pause from '@lucide/svelte/icons/pause';
@@ -16,7 +16,7 @@
     import { setClockMultiplier, setClockPlaying, setClockTime } from '../lib/globe.js';
     import { layout } from '../lib/layout.svelte.js';
 
-    let { barHeight, blockWidth = $bindable(0) } = $props();
+    let { barHeight, blockWidth = $bindable(0), blockHeight = $bindable(0) } = $props();
 
     // The time, as shown, in the zone chosen: its date, time of day and time zone
     const zone = $derived(timeZone.utc ? 'UTC' : LOCAL_TIME_ZONE);
@@ -121,7 +121,7 @@
 
 <div class="pointer-events-none absolute inset-x-0 bottom-0 flex items-end select-none">
     <!-- The block: the time, then play/pause and the speed -->
-    <div bind:offsetWidth={blockWidth} data-globe-bottom
+    <div bind:offsetWidth={blockWidth} bind:offsetHeight={blockHeight} data-globe-bottom
          class="pointer-events-auto flex flex-col gap-2 border-t border-r border-surface-800 bg-surface-950
                 {layout.vertical ? 'p-2.5' : 'p-2'}">
         <div class="text-center leading-tight" aria-live="off">
@@ -133,15 +133,15 @@
                 {:else}
                     <button type="button" onclick={() => (timeZone.utc = !timeZone.utc)}
                             title={timeZone.utc ? 'Show local time' : 'Show UTC'}
-                            class="text-xs text-surface-400 hover:text-surface-200">{zoneName(clockState.current)}</button>
+                            class="hover-accent text-xs text-surface-400">{zoneName(clockState.current)}</button>
                 {/if}
             </p>
         </div>
         <div class="flex items-center gap-2">
             <button type="button" onclick={() => setClockPlaying(!clockState.playing)}
                     aria-label={clockState.playing ? 'Pause' : 'Play'} title={clockState.playing ? 'Pause' : 'Play'}
-                    class="btn-icon {button} rounded-full border border-success-700 bg-surface-900 text-success-500
-                           hover:bg-success-950">
+                    class="btn-icon no-dim {button} rounded-full border border-success-700 bg-surface-900 text-success-500
+                           hover:bg-surface-800">
                 {#if clockState.playing}
                     <Pause size={icon} aria-hidden="true" />
                 {:else}
@@ -152,14 +152,14 @@
             <div class="flex items-center rounded-full border border-surface-800 bg-surface-900 text-surface-200"
                  title="Playback speed">
                 <button type="button" disabled={!slower} onclick={() => setClockMultiplier(slower)}
-                        aria-label="Slower" class="btn-icon {speedButton} rounded-full enabled:hover:bg-surface-800 disabled:opacity-40">
+                        aria-label="Slower" class="btn-icon hover-accent {speedButton} rounded-full enabled:hover:bg-surface-800 disabled:opacity-40">
                     <Minus size={speedIcon} aria-hidden="true" />
                 </button>
                 <span class="min-w-10 text-center text-xs tabular-nums" aria-label="Playback speed: {clockState.multiplier} times">
                     {clockState.multiplier}×
                 </span>
                 <button type="button" disabled={!faster} onclick={() => setClockMultiplier(faster)}
-                        aria-label="Faster" class="btn-icon {speedButton} rounded-full enabled:hover:bg-surface-800 disabled:opacity-40">
+                        aria-label="Faster" class="btn-icon hover-accent {speedButton} rounded-full enabled:hover:bg-surface-800 disabled:opacity-40">
                     <Plus size={speedIcon} aria-hidden="true" />
                 </button>
             </div>

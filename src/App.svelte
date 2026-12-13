@@ -16,6 +16,7 @@
     import SidePanel from './components/SidePanel.svelte';
     import StatusTab from './components/StatusTab.svelte';
     import ClockControls from './components/ClockControls.svelte';
+    import TimeRange from './components/TimeRange.svelte';
     import GlobeTooltip from './components/GlobeTooltip.svelte';
     import EventPage from './pages/EventPage.svelte';
     import FindPage from './pages/FindPage.svelte';
@@ -37,10 +38,12 @@
 
     // The event's clock's controls, along the globe's bottom: the timeline's height (a little
     // taller in the vertical layout, to be easier to touch), and the block beside it's width
-    // (see ClockControls). Cesium's credits go at the right: above the timeline, or, without
-    // it, beside the fullscreen button, which is as tall as the timeline (see app.css).
+    // (and height, for the time range's column up the globe's left edge to end above it: see
+    // ClockControls). Cesium's credits go at the right: above the timeline, or, without it,
+    // beside the fullscreen button, which is as tall as the timeline (see app.css).
     const clockBarHeight = $derived(layout.vertical ? 44 : 40);
     let clockBlockWidth = $state(0);
+    let clockBlockHeight = $state(0);
 
     // The vertical layout's expanded panel covers the globe: its clock waits meanwhile
     $effect(() => setGlobeCovered(layout.vertical && panelExpanded));
@@ -159,20 +162,8 @@
                        {layout.vertical ? 'h-[65px]' : 'aspect-[64/13]'}"
                 style:background-image={layout.vertical ? WIDE_BANNER : BANNER}>EclipseTracks.org</h1>
 
-            <!-- The tabs stay put while the page below them swipes. While the globe draws
-                 Find Eclipse Tracks' tracks, or loads an event's layers, a status tab hangs
-                 off them: beside the panel, or, in the vertical layout, under the header,
-                 while the panel's collapsed (expanded, it hides the globe). -->
-            <div class="relative">
-                <PageTabs bind:expanded={panelExpanded} />
-                {#if !layout.vertical || !panelExpanded}
-                    {#if navigation.page === 'find' && renderingTracks}
-                        <StatusTab status="Rendering Tracks..." below={layout.vertical} />
-                    {:else if navigation.page === 'event' && loadingEvent}
-                        <StatusTab status="Loading Eclipse..." below={layout.vertical} />
-                    {/if}
-                {/if}
-            </div>
+            <!-- The tabs stay put while the page below them swipes -->
+            <PageTabs bind:expanded={panelExpanded} />
         </div>
     {/snippet}
 
@@ -207,8 +198,8 @@
 <!-- The globe fills the screen, less the expanded panel beside it where there's room for
      both, or, in the vertical layout, less the panel's header and footer (its page
      overlays the globe). The globe resizes at once rather than animating with the panel, so
-     Cesium resizes once per toggle. Its clock's controls go over its bottom, and go
-     fullscreen with it. -->
+     Cesium resizes once per toggle. Its clock's controls go over its bottom, and the time
+     range's column up its left edge, and go fullscreen with it. -->
 <div bind:this={globeArea} style:top={layout.vertical ? headerHeight + 'px' : null}
      style:bottom={layout.vertical ? footerHeight + 'px' : null}
      style:--clock-bar="{clockBarHeight}px"
@@ -217,8 +208,22 @@
      style:--credits-bottom={clockState.shown ? clockBarHeight + 3 + 'px' : null}
      class="absolute inset-y-0 right-0 {panelExpanded && !layout.vertical ? 'left-80' : 'left-0'}">
     <div bind:this={cesiumContainer} class="absolute inset-0"></div>
+    <!-- Beside the globe, the column starts below the side panel's collapse button, as
+         tall as it's wide (see SidePanel) -->
+    <TimeRange width={clockBarHeight} top={layout.vertical ? 0 : 40}
+               bottom={clockState.shown ? clockBlockHeight : 0} />
+    <!-- While the globe draws Find Eclipse Tracks' tracks, or loads an event's layers, a
+         status tab hangs from its top, right of the collapse button or, in the vertical
+         layout, the column (while the panel's collapsed: expanded, it hides the globe) -->
+    {#if !layout.vertical || !panelExpanded}
+        {#if navigation.page === 'find' && renderingTracks}
+            <StatusTab status="Rendering Tracks..." left={clockBarHeight} size={clockBarHeight} />
+        {:else if navigation.page === 'event' && loadingEvent}
+            <StatusTab status="Loading Eclipse..." left={clockBarHeight} size={clockBarHeight} />
+        {/if}
+    {/if}
     {#if clockState.shown}
-        <ClockControls barHeight={clockBarHeight} bind:blockWidth={clockBlockWidth} />
+        <ClockControls barHeight={clockBarHeight} bind:blockWidth={clockBlockWidth} bind:blockHeight={clockBlockHeight} />
     {/if}
 </div>
 

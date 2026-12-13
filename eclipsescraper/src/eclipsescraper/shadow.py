@@ -1221,23 +1221,30 @@ def umbral_track_lines(elements, tolerance=UMBRAL_TRACK_TOLERANCE):
     Earth to where it last does, so they meet at their ends, outlining the whole track
     together (start and end, points between their ends, are empty). Where the umbra is
     wholly on the Earth, they're its limits. The central line is where the shadow's axis
-    meets the Earth, in time order: empty if it never does (a non-central eclipse)."""
+    meets the Earth, in time order: empty if it never does (a non-central eclipse). Its
+    points before simplifying are also given with their times, as "axis": a list of (utc,
+    lon, lat), every UMBRAL_TRACK_STEP_SECONDS or less (empty with it), for finding when the
+    shadow's centred on any point along it."""
     window = shadow_window(elements, UMBRA)
     if window is None:
         return None
     interval = _interval(lambda t: axis_point(elements, t) is not None, *window)
-    central = []
+    axis = []
     if interval is not None:
         start, end = interval
         n = max(2, math.ceil((end - start).total_seconds() / UMBRAL_TRACK_STEP_SECONDS))
-        central = [p for p in (axis_point(elements, start + (end - start) * i / n) for i in range(n + 1)) if p]
+        times = [start + (end - start) * i / n for i in range(n + 1)]
+        axis = [(t, *p) for t, p in ((t, axis_point(elements, t)) for t in times) if p]
+    central = [(lon, lat) for _t, lon, lat in axis]
     # The central line is in the area the umbra sweeps (the axis is in the umbra), so it
     # joins the area's pieces where it narrows to nothing, as a hybrid eclipse's does
     swept = swept_area_lines(elements, UMBRA, tolerance, spine=central)
     if swept is None:
         return None
-    return {"north": swept["north"], "central": simplify(central, tolerance) if len(central) > 1 else [],
-            "south": swept["south"], "start": [], "end": []}
+    if len(central) < 2:
+        central = axis = []
+    return {"north": swept["north"], "central": simplify(central, tolerance) if central else [],
+            "south": swept["south"], "start": [], "end": [], "axis": axis}
 
 
 # The penumbral track's lines: the limits of every PENUMBRAL_TRACK_STEP of eclipse magnitude
