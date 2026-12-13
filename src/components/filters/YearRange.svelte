@@ -13,10 +13,7 @@
     const thisYear = new Date().getUTCFullYear();
     const ticks = $derived([min, thisYear, max].filter(year => year >= min && year <= max));
 
-    function setRange(from, to) {
-        filters.fromYear = from <= min ? null : from;
-        filters.toYear = to >= max ? null : to;
-    }
+    const setRange = (from, to) => filters.setYears(from, to);
 
     function onValueChange({ value: [from, to] }) {
         setRange(from, to);

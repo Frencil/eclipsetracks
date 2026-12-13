@@ -7,7 +7,7 @@ import { PenumbralTrack } from './penumbral_track.js';
 import { decorateToolbar } from './toolbar.js';
 import { UmbralTrack } from './umbral_track.js';
 import { MovingAreas } from './moving_areas.js';
-import { clockState } from './clock.svelte.js';
+import { clockState, crossingSeconds, MIN_WINDOW } from './clock.svelte.js';
 import { layerLoading } from './layers.svelte.js';
 import { decodeSampledPolygon, expandSampledPolygon } from './sampled_polygon.js';
 import { bandHierarchy as band } from './shadow_band.js';
@@ -178,6 +178,9 @@ export function createGlobe(container, { fullscreenElement = container } = {}) {
         // the toolbar a place search of ours (see toolbar.js)
         animation: false,
         geocoder: false,
+        // The event's clock is set from its track's document by hand (see showEvent()), and
+        // then narrowed to a window (see setClockWindow()): no data source resets it
+        automaticallyTrackDataSourceClocks: false,
         timeline: false,
         fullscreenElement,
     });
@@ -241,7 +244,9 @@ export function createGlobe(container, { fullscreenElement = container } = {}) {
 
     trackInput = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
     trackInput.setInputAction(onMouseMove, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
-    viewer.canvas.addEventListener('mouseleave', onMouseLeave);
+    overGlobe = false;
+    viewer.canvas.addEventListener('pointerenter', onPointerEnter);
+    viewer.canvas.addEventListener('pointerleave', onMouseLeave);
     grabbing = false;
     viewer.canvas.addEventListener('pointerdown', onGrab);
     window.addEventListener('pointerup', onRelease);
@@ -252,7 +257,8 @@ export function createGlobe(container, { fullscreenElement = container } = {}) {
         undecorateToolbar();
         trackInput.destroy();
         trackInput = null;
-        viewer.canvas.removeEventListener('mouseleave', onMouseLeave);
+        viewer.canvas.removeEventListener('pointerenter', onPointerEnter);
+        viewer.canvas.removeEventListener('pointerleave', onMouseLeave);
         window.removeEventListener('pointerup', onRelease);
         window.removeEventListener('pointercancel', onRelease);
         hoveredIso = null;
@@ -357,7 +363,11 @@ function syncClockState() {
     clockState.shown = mode === 'event' && eventClockSet;
     if (!clockState.shown) { return; }
     clockState.playing = clockRunning();
+    clockState.speed = clockSpeed;
+    clockState.realTime = clockRealTime;
     clockState.multiplier = clock.multiplier;
+    clockState.eventStart = eventSpan.start;
+    clockState.eventStop = eventSpan.stop;
     clockState.start = Cesium.JulianDate.toDate(clock.startTime).getTime();
     clockState.stop = Cesium.JulianDate.toDate(clock.stopTime).getTime();
     clockState.current = Cesium.JulianDate.toDate(clock.currentTime).getTime();
@@ -379,14 +389,83 @@ export function setClockPlaying(playing) {
     syncClockState();
 }
 
-// Set the event's clock's speed (a multiple of real time: see SPEEDS in clock.svelte.js)
-export function setClockMultiplier(multiplier) {
-    if (!viewer || !(multiplier > 0)) { return; }
-    viewer.clock.multiplier = multiplier;
+// The event's whole span (milliseconds since the epoch), set from its document. The clock's
+// own start and stop are the window of it the clock plays through, over and over (Cesium's
+// LOOP_STOP range), and the timeline shows.
+let eventSpan = { start: 0, stop: 0 };
+
+// The clock's speed (one of SPEEDS in clock.svelte.js: how fast the playhead crosses the
+// timeline, whatever the window), and the timeline's width (pixels), which together with the
+// window's length make the clock's multiple of real time (see crossingSeconds())
+let clockSpeed = 1;
+let clockRealTime = false; // or, instead, real time (multiplier 1)
+let timelineWidth = 0;
+function applyClockRate() {
+    if (!viewer) { return; }
+    const clock = viewer.clock;
+    if (clockRealTime) {
+        clock.multiplier = 1;
+        return;
+    }
+    const windowSeconds = Cesium.JulianDate.secondsDifference(clock.stopTime, clock.startTime);
+    if (windowSeconds > 0) { clock.multiplier = windowSeconds / crossingSeconds(clockSpeed, timelineWidth); }
+}
+
+// Set the event's clock's speed (see above)
+export function setClockSpeed(speed) {
+    if (!viewer || !(speed > 0)) { return; }
+    clockSpeed = speed;
+    applyClockRate();
     syncClockState();
 }
 
-// Move the event's clock to a time (milliseconds since the epoch), within its span
+// Run the event's clock at real time, or (`false`) at its speed again
+export function setClockRealTime(realTime) {
+    if (!viewer) { return; }
+    clockRealTime = realTime;
+    applyClockRate();
+    syncClockState();
+}
+
+// The timeline's width, in pixels, as it changes (see ClockControls)
+export function setClockTimelineWidth(width) {
+    if (!viewer || !(width > 0) || width === timelineWidth) { return; }
+    timelineWidth = width;
+    applyClockRate();
+    syncClockState();
+}
+
+// Narrow (or widen) the window of the event the clock plays through to start through stop
+// (milliseconds since the epoch: within the event, and at least MIN_WINDOW long, or as long
+// as the event, if it's shorter). If the clock's time is outside it, it's moved to its
+// middle; otherwise it stays. The clock's multiplier follows the window's length, so the
+// playhead keeps its pace across the timeline.
+export function setClockWindow(start, stop) {
+    if (!viewer || !eventClockSet) { return; }
+    const span = eventSpan.stop - eventSpan.start;
+    const length = Math.min(span, Math.max(MIN_WINDOW, stop - start));
+    start = Math.min(Math.max(start, eventSpan.start), eventSpan.stop - length);
+    stop = start + length;
+    const clock = viewer.clock;
+    clock.startTime = Cesium.JulianDate.fromDate(new Date(start));
+    clock.stopTime = Cesium.JulianDate.fromDate(new Date(stop));
+    const current = Cesium.JulianDate.toDate(clock.currentTime).getTime();
+    if (current < start || current > stop) {
+        clock.currentTime = Cesium.JulianDate.fromDate(new Date((start + stop) / 2));
+    }
+    applyClockRate();
+    syncClockState();
+}
+
+// The window back to the whole event
+function resetClockWindow() {
+    const clock = viewer.clock;
+    clock.startTime = Cesium.JulianDate.fromDate(new Date(eventSpan.start));
+    clock.stopTime = Cesium.JulianDate.fromDate(new Date(eventSpan.stop));
+    applyClockRate();
+}
+
+// Move the event's clock to a time (milliseconds since the epoch), within its window
 export function setClockTime(time) {
     if (!viewer) { return; }
     const clock = viewer.clock;
@@ -394,6 +473,22 @@ export function setClockTime(time) {
     const stop = Cesium.JulianDate.toDate(clock.stopTime).getTime();
     clock.currentTime = Cesium.JulianDate.fromDate(new Date(Math.min(stop, Math.max(start, time))));
     syncClockState();
+}
+
+// Move the event's clock to a time anywhere in the event: within the window, the window stays
+// put; outside it, the window moves (as long as it was) to be centred on the time, or as near
+// as the event's ends allow
+export function jumpClockTo(time) {
+    if (!viewer || !eventClockSet) { return; }
+    time = Math.min(eventSpan.stop, Math.max(eventSpan.start, time));
+    const clock = viewer.clock;
+    const start = Cesium.JulianDate.toDate(clock.startTime).getTime();
+    const stop = Cesium.JulianDate.toDate(clock.stopTime).getTime();
+    if (time < start || time > stop) {
+        const length = stop - start;
+        setClockWindow(time - length / 2, time + length / 2);
+    }
+    setClockTime(time);
 }
 
 // Whether the side panel covers the globe (the vertical layout's expanded panel)
@@ -552,6 +647,12 @@ export function showEvent(event, { flyTo = true, onHover = null, onSelect = null
             // The event's clock, now: Cesium would copy it from the CZML on a later tick,
             // after the view's been recorded
             clockDataSource.clock?.getValue(viewer.clock);
+            eventSpan = {
+                start: Cesium.JulianDate.toDate(viewer.clock.startTime).getTime(),
+                stop: Cesium.JulianDate.toDate(viewer.clock.stopTime).getTime(),
+            };
+            viewer.clock.clockRange = Cesium.ClockRange.LOOP_STOP;
+            resetClockWindow();
             eventClockSet = true;
             if (hash) {
                 urlLoadHashSucceeded = hashToViewer(viewer, hash);
@@ -1064,9 +1165,19 @@ function pickedFeature(picked) {
 // under the mouse in 'tracks' mode, or the event's feature in 'event' mode. The mouse's last
 // position on the globe is kept (until it leaves), to pick again while it's still, as what's
 // under it moves (see repickParked()).
+//
+// Cesium hears the mouse move anywhere on the page (so a drag carries on off the globe), but
+// only moves over the globe itself pick: not over what's laid over it (the toolbar and its
+// panels, the time range's column, the clock's controls, the collapse button...), which
+// would otherwise highlight what's beneath them.
 let pendingMove = null;
 let mousePosition = null;
+let overGlobe = false;
+function onPointerEnter() {
+    overGlobe = true;
+}
 function onMouseMove({ endPosition }) {
+    if (!overGlobe) { return; }
     mousePosition = Cesium.Cartesian2.clone(endPosition, mousePosition ?? undefined);
     pickAt(endPosition);
 }
@@ -1121,12 +1232,14 @@ function onEventClick({ position }) {
     const track = layers.umbralTrack.drawn;
     if (entity && entity === track?.feature) {
         const time = track.timeNear(surfaceAt(position));
-        if (time !== null) { setClockTime(time); }
+        if (time !== null) { jumpClockTo(time); }
     }
 }
 
-// Leaving the globe (e.g. for the side panel) leaves any track or feature
+// Leaving the globe (for the side panel, or anything laid over the globe) leaves any track or
+// feature
 function onMouseLeave() {
+    overGlobe = false;
     pendingMove = null;
     mousePosition = null;
     if (!viewer) { return; }

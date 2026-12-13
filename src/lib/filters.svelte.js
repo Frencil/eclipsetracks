@@ -27,6 +27,14 @@ class Filters {
         ({ from: this.fromYear, to: this.toYear } = defaultYearRange());
     }
 
+    // Set the date range (years, from <= to): from the first year with events, or through
+    // the last, it's unbounded on that side. (The Date Range filter and the time range's
+    // column both set it, so they're always in step.)
+    setYears(from, to) {
+        this.fromYear = from <= eclipses.firstYear ? null : from;
+        this.toYear = to >= eclipses.lastYear ? null : to;
+    }
+
     matches(event) {
         return (this.types.size === 0 || this.types.has(event.type))
             && (this.regions.size === 0 || event.regions.some(r => this.regions.has(r)))
