@@ -198,6 +198,20 @@ Universal  Northern Limit      Southern Limit       Central Line     Diam.  Sun 
                          {'epoch': '2027-02-06T14:00:00.250Z', 'samples': [0, 0, 0, 30, 5.1235, 0.5, 60, 10, 0]})
         self.assertNotIn('properties', packets['track_north_line_2027-02-06'])
 
+    def test_czml_with_axis_contacts(self):
+        # With when the umbra reaches and leaves each point: seconds before and after it's centred
+        track = EclipseTrack(date(2027, 2, 6))
+        track.loadFromRawHTML(read_fixture('SE2027Feb06Apath.html'))
+        t0 = datetime(2027, 2, 6, 14, 0, 0)
+        s = lambda seconds: t0 + timedelta(seconds=seconds)
+        lines = {'north': [(0, 1), (10, 1)], 'central': [(0, 0), (10, 0)], 'south': [(0, -1), (10, -1)],
+                 'start': [], 'end': [],
+                 'axis': [(t0, 0, 0, s(-100.04), s(101)), (s(30), 10, 0, None, s(130.5))]}
+        packets = {p['id']: p for p in json.loads(track.czml(lines=lines).dumps())}
+        axis = packets['track_central_line_2027-02-06']['properties']['axis']
+        self.assertEqual(axis['samples'], [0, 0, 0, 30, 10, 0])
+        self.assertEqual(axis['contacts'], [100.0, 101, None, 100.5])
+
 
 class CommandLineTestCase(unittest.TestCase):
 

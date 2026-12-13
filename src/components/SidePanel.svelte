@@ -58,7 +58,7 @@
         </div>
 
         <!-- The button hangs outside the column, over the globe, in its top left corner,
-             atop the time range's column (as wide), with no left border: the panel's
+             atop the range column (as wide), with no left border: the panel's
              right border is beside it. -->
         <button type="button" onclick={() => (expanded = !expanded)}
                 aria-controls="side-panel-content" aria-expanded={expanded}

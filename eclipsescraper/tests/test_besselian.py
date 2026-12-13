@@ -9,7 +9,7 @@ from eclipsescraper.shadow import (
     shadow_interval, shadow_limits, shadow_outline, adaptive_samples, expand_sampled_polygon,
     pack_sampled_polygon, unpack_sampled_polygon, _decimate,
     penumbral_area_magnitudes, penumbral_shadow_compact, penumbral_track_czml, shadow_window, umbral_edge_magnitude,
-    umbral_shadow_compact, umbral_track_lines,
+    umbral_shadow_compact, umbral_track_lines, umbra_contacts,
 )
 from eclipsescraper.common import DEFAULT_ELEMENTS_FILE
 
@@ -523,6 +523,16 @@ class UmbralTrackLinesTestCase(unittest.TestCase):
 
     # A total eclipse's umbra is past its cone's apex at the Earth, which once swapped its
     # limits: 2024-04-08's track runs northeast, so its northern limit is the northwestern one
+    def test_umbra_contacts(self):
+        # Totality on 2024-04-08's central line lasts longest (4m28s, per NASA) near greatest
+        # eclipse, from when the umbra reaches the point until it leaves, about as long before
+        # the shadow's centred on it as after
+        elements = BesselianElements(json.loads(DEFAULT_ELEMENTS_FILE.read_text())['2024-04-08'])
+        t = datetime.datetime(2024, 4, 8, 18, 17, 20, tzinfo=datetime.timezone.utc)
+        enter, leave = umbra_contacts(elements, t, ShadowSnapshot(elements, t).axis_point())
+        self.assertAlmostEqual((leave - enter).total_seconds(), 268, delta=2)
+        self.assertAlmostEqual((t - enter).total_seconds(), (leave - t).total_seconds(), delta=2)
+
     def test_total_eclipse_sides(self):
         elements = json.loads(DEFAULT_ELEMENTS_FILE.read_text())['2024-04-08']
         lines = umbral_track_lines(BesselianElements(elements))

@@ -9,7 +9,7 @@
     // the pointer, where other tooltips let it through to the globe.
     //
     // Without a mouse (see lib/layout.svelte.js), an anchored tooltip goes in the globe's top
-    // left corner instead, CORNER_INSET in from the globe's top and the time range's column
+    // left corner instead, CORNER_INSET in from the globe's top and the range column
     // up its left edge, and stays there however the anchor moves, even out of sight.
     import { eclipses, eventTitle } from '../lib/eclipses.svelte.js';
     import { layout } from '../lib/layout.svelte.js';
@@ -28,7 +28,7 @@
     // would run past the screen's right edge, or the globe's bottom: the top of Cesium's
     // credits, or of the clock's controls (marked data-globe-bottom: see ClockControls), with
     // a margin, so it never covers them, or anything below the globe (the side panel's
-    // footer, in the vertical layout). Never past the globe's top, or over the time range's
+    // footer, in the vertical layout). Never past the globe's top, or over the range
     // column, either.
     const OFFSET = 16;
     const MARGIN = 8;
@@ -39,7 +39,7 @@
     let height = $state(0);
     const position = $derived.by(() => {
         const globe = document.querySelector('.cesium-viewer')?.getBoundingClientRect();
-        const left = document.querySelector('[data-time-range]')?.getBoundingClientRect().right ?? globe?.left ?? 0;
+        const left = document.querySelector('[data-range-column]')?.getBoundingClientRect().right ?? globe?.left ?? 0;
         if (cornered) {
             return { x: left + CORNER_INSET, y: (globe?.top ?? 0) + CORNER_INSET };
         }

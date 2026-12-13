@@ -3,7 +3,7 @@
     // Tracks..."): not a button, just a status. It hangs from the globe's top, `left` pixels
     // in from its left edge: beside the globe, just right of the side panel's collapse button
     // in the globe's top left corner; in the vertical layout, just right of the top of the
-    // time range's column. Square, `size` pixels (the button's, or the column's width), it
+    // range column. Square, `size` pixels (the button's, or the column's width), it
     // slides out rightward from under them, its outer corner rounded like the toolbar's.
     import LoaderCircle from '@lucide/svelte/icons/loader-circle';
     import { fly } from 'svelte/transition';

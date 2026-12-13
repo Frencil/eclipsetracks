@@ -68,6 +68,24 @@
     text-align: right;
 }
 
+/* The credits in a row, the Cesium ion logo last (at the right), after any text credits and
+   the "Data attribution" link, which fit the corner better that way round */
+.cesium-viewer .cesium-widget-credits {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+}
+.cesium-viewer .cesium-widget-credits > .cesium-credit-logoContainer {
+    order: 1;
+    margin-left: 6px;
+}
+/* The text credits and the link a little lower, on the logo's lettering's baseline */
+.cesium-viewer .cesium-widget-credits > .cesium-credit-textContainer,
+.cesium-viewer .cesium-widget-credits > .cesium-credit-expand-link {
+    position: relative;
+    top: 3px;
+}
+
 /* Of the credits, the Cesium ion Community plan's "Upgrade for commercial use." link (to
    Cesium's pricing) is left out: EclipseTracks is a free, ad-free, open source personal
    project, and never commercial. The Cesium ion logo and the data attribution stay, as
@@ -213,6 +231,14 @@
     scrollbar-color: var(--color-surface-700) transparent;
     transform: none;
     transition: visibility 0s 0.15s, opacity 0.15s ease-in;
+}
+/* The base layer picker's, at most as tall as reaches PANEL_MARGIN (12px) above the credits'
+   Cesium ion logo (28px tall), in place of Cesium's own limit (set inline, the viewer's
+   height less 125px), which doesn't allow for the clock's controls below them. App sets
+   --globe-height and --credits-bottom. */
+.cesium-viewer .cesium-viewer-toolbar .cesium-baseLayerPicker-dropDown {
+    box-sizing: border-box;
+    max-height: calc(var(--globe-height, 100vh) - 39px - var(--credits-bottom, 0px) - 28px - 12px) !important;
 }
 .cesium-viewer .cesium-viewer-toolbar :is(.cesium-baseLayerPicker-dropDown-visible, .cesium-navigation-help-visible) {
     transform: none;

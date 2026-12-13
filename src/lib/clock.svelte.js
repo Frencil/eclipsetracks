@@ -1,16 +1,32 @@
 // The event's clock, as the globe's controls show it (see ClockControls.svelte and
-// TimeRange.svelte): kept in step with Cesium's clock by globe.js, once a frame, and
-// changed through globe.js (setClockPlaying(), setClockSpeed(), setClockTime(),
-// jumpClockTo(), setClockWindow()). Times are in milliseconds since the epoch (as Date's).
+// RangeColumn.svelte): kept in step with Cesium's clock by globe.js, once a frame, and
+// changed through globe.js (setClockPlaying(), setClockSpeed(), setClockNow(),
+// jumpClockNowTo(), setClockWindow()). Times are in milliseconds since the epoch (as Date's).
+//
+// The words used for it, here and in the controls and globe.js:
+//
+// - The event span (`eventStart` to `eventEnd`): the whole event.
+// - The window (`windowStart` to `windowEnd`, its two ends, numbered 0 and 1 where an end's
+//   picked out): the part of the event span the clock plays through, over and over, and the
+//   timeline shows; all of it unless it's been narrowed. (Cesium's clock calls them its
+//   startTime and stopTime.)
+// - Now (`now`): the clock's time, always within the window.
+// - The timeline: the row of the clock's controls (ClockControls), the window, ticked.
+// - The range column: the column up the globe's left edge (RangeColumn), a vertical range
+//   slider (VerticalRange) of the event span, with the window's ends as handles and a bar
+//   between them, to drag the window by. (On Find Eclipse Tracks, it's the years instead.)
+// - The now handles: the timeline's playhead, the range column's marker and, on the globe,
+//   the umbral shadow (see nowHandle).
+// - The window handles: the range column's, and, on the globe, the marks of the window's
+//   ends across the umbral track, drawn as handles (pills, not lines) while the mouse is
+//   over the globe (see globeWindowHandles).
 //
 // `shown`: whether there's an event's clock to show (an event's page, its clock set up).
 // `playing`: whether it runs, or will once nothing pauses it (see pauseClock() in globe.js).
-// `eventStart` and `eventStop`: the event's whole span. `start` and `stop`: the window of it
-// the clock plays through (and the timeline shows), over and over; all of it unless it's
-// been narrowed (see TimeRange). `speed`: one of SPEEDS. `realTime`: whether the clock runs
-// at real time instead (its multiplier 1, whatever the speed, which is kept for switching
-// back). `multiplier`: the multiple of real time that makes for (see crossingSeconds()).
-// `playing`, `speed` and `realTime` are set through globe.js.
+// `speed`: one of SPEEDS. `realTime`: whether the clock runs at real time instead (its
+// multiplier 1, whatever the speed, which is kept for switching back). `multiplier`: the
+// multiple of real time that makes for (see crossingSeconds()). All are set through
+// globe.js.
 export const clockState = $state({
     shown: false,
     playing: false,
@@ -18,17 +34,39 @@ export const clockState = $state({
     realTime: false,
     multiplier: 1,
     eventStart: 0,
-    eventStop: 0,
-    start: 0,
-    stop: 0,
-    current: 0,
+    eventEnd: 0,
+    windowStart: 0,
+    windowEnd: 0,
+    now: 0,
 });
 
-// The clock's time has two handles to drag it by: the timeline's playhead (ClockControls)
-// and its marker in the time range's column (TimeRange). Each says when it's hovered or
-// dragged, and both show it (lighter and bigger), as two handles of the one control.
-export const playhead = $state({ hovered: false, dragging: false });
-export const playheadActive = () => playhead.hovered || playhead.dragging;
+// Which now handle (see above) is hovered, and which dragged: 'timeline', 'column', 'globe'
+// or null. Each says so (setNowHandle()), and while any is, the timeline's and the range
+// column's show it (lighter and bigger: nowHandleActive()), as handles of the one control.
+export const nowHandle = $state({ hovered: null, dragging: null });
+export const nowHandleActive = () => nowHandle.hovered !== null || nowHandle.dragging !== null;
+
+// Say whether a now handle (`surface`: 'timeline', 'column' or 'globe') is hovered or dragged
+// (`state`: 'hovered' or 'dragging'), without unsaying another's. Listeners (see
+// onNowHandleChange()) hear of any change.
+export function setNowHandle(surface, state, on) {
+    const value = on ? surface : nowHandle[state] === surface ? null : nowHandle[state];
+    if (value === nowHandle[state]) { return; }
+    nowHandle[state] = value;
+    for (const listener of nowHandleListeners) { listener(); }
+}
+
+// Hear of changes to nowHandle (for globe.js, which isn't reactive). Returns a remover.
+const nowHandleListeners = new Set();
+export function onNowHandleChange(listener) {
+    nowHandleListeners.add(listener);
+    return () => nowHandleListeners.delete(listener);
+}
+
+// Which of the window's handles on the globe (see globe.js) is hovered and which dragged (0
+// for the window's start, 1 for its end, or null), so the range column's handles for the
+// same ends light up with them (see RangeColumn)
+export const globeWindowHandles = $state({ hovered: null, dragging: null });
 
 // The speeds offered, and the one to start with. They're how fast the playhead moves across
 // the timeline, whatever the window's length (so in pixels a second, whatever the window):

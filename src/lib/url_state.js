@@ -1,9 +1,11 @@
 // URL State
 // =========
 // The selected event lives in the query string (`?show=<iso>`) and the viewer's camera and
-// clock state in the hash, compressed with lz-string. Hashing happens whenever a camera move
-// ends; when the page is first loaded we parse any hash present and, if valid, apply it to
-// the viewer with no transitioning.
+// clock state in the hash, compressed with lz-string: its time, whether it runs, and its
+// window (see setClockWindow() in globe.js: the clock's start and stop). Hashing happens
+// whenever a camera move ends, and once the window's done changing; when the page is first
+// loaded we parse any hash present and, if valid, apply it to the viewer with no
+// transitioning. (Hashes from before the window was kept have no window: the whole event.)
 
 import LZString from 'lz-string';
 
@@ -44,6 +46,8 @@ const viewerToHashValueMap = [
     null, // currentTime.dayNumber
     v => Math.round(v), // currentTime.secondsOfDay
     v => (v ? 1 : 0), // shouldAnimate
+    v => Math.round(v), // startTime, seconds from currentTime
+    v => Math.round(v), // stopTime, seconds from currentTime
 ];
 
 // `animating`: whether the clock runs, if not the viewer's (e.g. while it's only paused)
@@ -63,6 +67,8 @@ export function viewerToHash(viewer, animating = viewer.clock.shouldAnimate) {
                 viewer.clock.currentTime.dayNumber,
                 viewer.clock.currentTime.secondsOfDay,
                 animating ? 1 : 0,
+                Cesium.JulianDate.secondsDifference(viewer.clock.startTime, viewer.clock.currentTime),
+                Cesium.JulianDate.secondsDifference(viewer.clock.stopTime, viewer.clock.currentTime),
             ].map((value, idx) => {
                 const mapValue = viewerToHashValueMap[idx];
                 if (Number.isInteger(mapValue)) {
@@ -78,7 +84,8 @@ export function viewerToHash(viewer, animating = viewer.clock.shouldAnimate) {
 }
 
 // Apply camera/clock state from a URL hash (by default, the URL's) to the viewer. Returns
-// whether it succeeded.
+// whether it succeeded. The window, if the hash has one, is set as the clock's start and stop,
+// as is (for the caller to keep within the event).
 export function hashToViewer(viewer, hash = document.location.hash) {
     const decompressedString = LZString.decompressFromEncodedURIComponent(hash.slice(1));
     if (!decompressedString || !decompressedString.length) {
@@ -92,7 +99,7 @@ export function hashToViewer(viewer, hash = document.location.hash) {
     }
     if (
         !Array.isArray(values) ||
-        values.length != 12 ||
+        (values.length != 12 && values.length != 14) ||
         values.some(v => !Number.isFinite(parseFloat(v)))
     ) {
         return false;
@@ -108,6 +115,10 @@ export function hashToViewer(viewer, hash = document.location.hash) {
     });
     viewer.clock.currentTime = new Cesium.JulianDate(floats[9], floats[10]);
     viewer.clock.shouldAnimate = (values[11] == 1);
+    if (values.length == 14 && floats[13] > floats[12]) {
+        viewer.clock.startTime = Cesium.JulianDate.addSeconds(viewer.clock.currentTime, floats[12], new Cesium.JulianDate());
+        viewer.clock.stopTime = Cesium.JulianDate.addSeconds(viewer.clock.currentTime, floats[13], new Cesium.JulianDate());
+    }
 
     return true;
 }

@@ -16,13 +16,14 @@
     import SidePanel from './components/SidePanel.svelte';
     import StatusTab from './components/StatusTab.svelte';
     import ClockControls from './components/ClockControls.svelte';
-    import TimeRange from './components/TimeRange.svelte';
+    import RangeColumn from './components/RangeColumn.svelte';
     import GlobeTooltip from './components/GlobeTooltip.svelte';
     import EventPage from './pages/EventPage.svelte';
     import FindPage from './pages/FindPage.svelte';
 
     let cesiumContainer;
     let globeArea;
+    let globeHeight = $state(0); // for the toolbar's drop down panels' height (see app.css)
 
     // The panel starts expanded only when the screen has room for it beside the globe (see
     // lib/layout.svelte.js). Changing layouts (e.g. rotating a phone) applies the default
@@ -38,12 +39,12 @@
 
     // The event's clock's controls, along the globe's bottom: the timeline's height (a little
     // taller in the vertical layout, to be easier to touch), and the block beside it's width
-    // (and height, for the time range's column up the globe's left edge to end above it: see
+    // (and height, for the range column up the globe's left edge to end above it: see
     // ClockControls). Cesium's credits go at the right: above the timeline, or, without it,
     // beside the fullscreen button, which is as tall as the timeline (see app.css).
     const clockBarHeight = $derived(layout.vertical ? 44 : 40);
-    // The time range's column's width (see TimeRange): room for its fields' HH:MM
-    const TIME_RANGE_WIDTH = 64;
+    // The range column's width (see RangeColumn): room for its fields' HH:MM
+    const RANGE_COLUMN_WIDTH = 64;
     let clockBlockWidth = $state(0);
     let clockBlockHeight = $state(0);
 
@@ -202,7 +203,7 @@
      overlays the globe). The globe resizes at once rather than animating with the panel, so
      Cesium resizes once per toggle. Its clock's controls go over its bottom, and the time
      range's column up its left edge, and go fullscreen with it. -->
-<div bind:this={globeArea} style:top={layout.vertical ? headerHeight + 'px' : null}
+<div bind:this={globeArea} bind:clientHeight={globeHeight} style:--globe-height="{globeHeight}px" style:top={layout.vertical ? headerHeight + 'px' : null}
      style:bottom={layout.vertical ? footerHeight + 'px' : null}
      style:--clock-bar="{clockBarHeight}px"
      style:--credits-left={clockState.shown ? clockBlockWidth + 5 + 'px' : null}
@@ -212,16 +213,16 @@
     <div bind:this={cesiumContainer} class="absolute inset-0"></div>
     <!-- Beside the globe, the column starts below the side panel's collapse button, as
          tall as it's wide (see SidePanel) -->
-    <TimeRange page={navigation.page} width={TIME_RANGE_WIDTH} top={layout.vertical ? 0 : 40}
+    <RangeColumn page={navigation.page} width={RANGE_COLUMN_WIDTH} top={layout.vertical ? 0 : 40}
                bottom={clockState.shown ? clockBlockHeight : 0} />
     <!-- While the globe draws Find Eclipse Tracks' tracks, or loads an event's layers, a
          status tab hangs from its top, right of the collapse button or, in the vertical
          layout, the column (while the panel's collapsed: expanded, it hides the globe) -->
     {#if !layout.vertical || !panelExpanded}
         {#if navigation.page === 'find' && renderingTracks}
-            <StatusTab status="Rendering Tracks..." left={layout.vertical ? TIME_RANGE_WIDTH : clockBarHeight} size={clockBarHeight} />
+            <StatusTab status="Rendering Tracks..." left={layout.vertical ? RANGE_COLUMN_WIDTH : clockBarHeight} size={clockBarHeight} />
         {:else if navigation.page === 'event' && loadingEvent}
-            <StatusTab status="Loading Eclipse..." left={layout.vertical ? TIME_RANGE_WIDTH : clockBarHeight} size={clockBarHeight} />
+            <StatusTab status="Loading Eclipse..." left={layout.vertical ? RANGE_COLUMN_WIDTH : clockBarHeight} size={clockBarHeight} />
         {/if}
     {/if}
     {#if clockState.shown}

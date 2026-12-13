@@ -28,8 +28,8 @@ class Filters {
     }
 
     // Set the date range (years, from <= to): from the first year with events, or through
-    // the last, it's unbounded on that side. (The Date Range filter and the time range's
-    // column both set it, so they're always in step.)
+    // the last, it's unbounded on that side. (The Date Range filter and the range column
+    // both set it, so they're always in step.)
     setYears(from, to) {
         this.fromYear = from <= eclipses.firstYear ? null : from;
         this.toYear = to >= eclipses.lastYear ? null : to;

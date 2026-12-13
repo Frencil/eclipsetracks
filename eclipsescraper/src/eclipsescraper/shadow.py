@@ -1211,6 +1211,32 @@ UMBRAL_TRACK_TOLERANCE = 0.01  # how far simplified lines may stray (degrees; ~1
 UMBRAL_TRACK_STEP_SECONDS = 30  # how often the central line is sampled (then simplified)
 
 
+def umbra_contacts(elements, utc, p, step_seconds=5, limit_seconds=1200, precision_seconds=0.05):
+    """When the umbra reaches ECEF point p (on the Earth), and when it leaves it, as
+    datetimes: the edges either side of utc, a time p's in the umbra. None for an edge not
+    found within limit_seconds of utc."""
+    def inside(t):
+        return _margin(ShadowSnapshot(elements, t), p) < 0
+
+    def edge(direction):
+        step = datetime.timedelta(seconds=step_seconds * direction)
+        a = utc
+        for _ in range(int(limit_seconds / step_seconds)):
+            b = a + step
+            if not inside(b):
+                while abs((b - a).total_seconds()) > precision_seconds:
+                    m = a + (b - a) / 2
+                    if inside(m):
+                        a = m
+                    else:
+                        b = m
+                return a + (b - a) / 2
+            a = b
+        return None
+
+    return edge(-1), edge(1)
+
+
 def umbral_track_lines(elements, tolerance=UMBRAL_TRACK_TOLERANCE):
     """The umbral (or antumbral) track's lines, from the model, each a list of (lon, lat),
     simplified to within tolerance degrees: {"north": [...], "central": [...], "south":
@@ -1223,8 +1249,10 @@ def umbral_track_lines(elements, tolerance=UMBRAL_TRACK_TOLERANCE):
     wholly on the Earth, they're its limits. The central line is where the shadow's axis
     meets the Earth, in time order: empty if it never does (a non-central eclipse). Its
     points before simplifying are also given with their times, as "axis": a list of (utc,
-    lon, lat), every UMBRAL_TRACK_STEP_SECONDS or less (empty with it), for finding when the
-    shadow's centred on any point along it."""
+    lon, lat, enter, leave), every UMBRAL_TRACK_STEP_SECONDS or less (empty with it), for
+    finding when the shadow's centred on any point along it (utc), and when the umbra
+    reaches it and leaves it (enter and leave: datetimes, or None where not found; see
+    umbra_contacts())."""
     window = shadow_window(elements, UMBRA)
     if window is None:
         return None
@@ -1234,8 +1262,11 @@ def umbral_track_lines(elements, tolerance=UMBRAL_TRACK_TOLERANCE):
         start, end = interval
         n = max(2, math.ceil((end - start).total_seconds() / UMBRAL_TRACK_STEP_SECONDS))
         times = [start + (end - start) * i / n for i in range(n + 1)]
-        axis = [(t, *p) for t, p in ((t, axis_point(elements, t)) for t in times) if p]
-    central = [(lon, lat) for _t, lon, lat in axis]
+        for t in times:
+            p = ShadowSnapshot(elements, t).axis_point()
+            if p is not None:
+                axis.append((t, *ecef_to_geodetic(p), *umbra_contacts(elements, t, p)))
+    central = [(lon, lat) for _t, lon, lat, *_contacts in axis]
     # The central line is in the area the umbra sweeps (the axis is in the umbra), so it
     # joins the area's pieces where it narrows to nothing, as a hybrid eclipse's does
     swept = swept_area_lines(elements, UMBRA, tolerance, spine=central)

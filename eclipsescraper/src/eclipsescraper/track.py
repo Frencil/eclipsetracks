@@ -385,17 +385,23 @@ class EclipseTrack:
             packets.append(Packet(id="track_properties_%s" % iso,
                                   properties={"diameterRatio": [min(ratios), max(ratios)]}))
         # The central line's points with their times, where they're known (see
-        # umbral_track_lines()): {"epoch": UTC, "samples": [seconds after it, lon, lat, ...]},
-        # for the site to find when the shadow's centred on any point along it
+        # umbral_track_lines()): {"epoch": UTC, "samples": [seconds after it, lon, lat, ...],
+        # "contacts": [seconds before, seconds after, ...]}, for the site to find when the
+        # shadow's centred on any point along it, and when the umbra reaches it and leaves it
+        # (each that many seconds before and after it's centred; null where not found)
         axis = (lines or {}).get('axis') or []
         central_properties = None
         if len(axis) > 1:
             epoch = axis[0][0]
+            seconds = lambda a, b: None if a is None or b is None else round(abs((a - b).total_seconds()), 1)
             central_properties = {"axis": {
                 "epoch": epoch.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
-                "samples": [v for t, lon, lat in axis
+                "samples": [v for t, lon, lat, *_ in axis
                             for v in (round((t - epoch).total_seconds(), 2), round(lon, 4), round(lat, 4))],
             }}
+            if all(len(sample) == 5 for sample in axis):
+                central_properties["axis"]["contacts"] = [v for t, _lon, _lat, enter, leave in axis
+                                                          for v in (seconds(t, enter), seconds(leave, t))]
         for line_id, degrees, rgba, properties in (
             ("track_north_line", north_polyline_degrees, TRACK_LIMIT_RGBA, None),
             ("track_central_line", central_polyline_degrees, TRACK_CENTRAL_RGBA, central_properties),
