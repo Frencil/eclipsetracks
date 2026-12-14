@@ -81,11 +81,12 @@ export function decorateToolbar(viewer) {
         toggle.setAttribute('aria-expanded', String(open));
         group.inert = !open;
         if (!open) {
-            // Whatever the group had open closes with it (the search closes itself: any of the
-            // toolbar's buttons pressed does, see SearchBox)
+            // Whatever the group had open closes with it: the search hears it (see SearchBox),
+            // however the button was pressed (by keyboard too: no pointer down)
             if (viewer.baseLayerPicker) { viewer.baseLayerPicker.viewModel.dropDownVisible = false; }
             if (viewer.sceneModePicker) { viewer.sceneModePicker.viewModel.dropDownVisible = false; }
             if (viewer.navigationHelpButton) { viewer.navigationHelpButton.viewModel.showInstructions = false; }
+            toolbar.dispatchEvent(new Event('et-tools-close'));
         }
     };
     toggle.addEventListener('click', () => setOpen(!toolbar.classList.contains('et-tools-open')));

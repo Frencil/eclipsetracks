@@ -51,7 +51,9 @@
     let width = $state(0);
     let height = $state(0);
     let textHeight = $state(0); // the corner's text's (see below)
-    let cornerWidth = $state(0); // the corner's tooltip's
+    let exploreWidth = $state(0); // the corner's Explore Track button's, in full (see below)
+    // The corner's tooltip's padding and borders, across
+    const TOOLTIP_FRAME = 8 + 6 + 2;
     // The window's width, for the corner's (read again as it changes)
     let windowWidth = $state(0);
     const position = $derived.by(() => {
@@ -63,7 +65,7 @@
             const toolbar = document.querySelector('.cesium-viewer-toolbar .et-tools-toggle')?.getBoundingClientRect();
             const to = toolbar?.left ?? globe?.right ?? window.innerWidth;
             const span = Math.max(0, to - from);
-            return { x: from + Math.max(0, (span - cornerWidth) / 2), y: globe?.top ?? 0, width: span };
+            return { x: from, y: globe?.top ?? 0, width: span };
         }
         const pointer = anchor ?? mouse;
         const below = [...document.querySelectorAll('.cesium-viewer-bottom, [data-globe-bottom]')]
@@ -99,11 +101,15 @@
     {@const aspect = event ? 2 : 1}
     {@const fixed = !event && narrow}
     {@const gap = 12}
+    {@const textRoom = position.width - TOOLTIP_FRAME - textHeight * aspect - gap}
+    <!-- Centred in the span between the corner's buttons by the span itself (it slides as
+         the column collapses or expands), whatever its width, never measured: so it never
+         starts off centre -->
+    <div class="pointer-events-none fixed top-0 left-0 z-[5] flex justify-center transition-transform duration-200 ease-out"
+         style:transform="translate({position.x}px, {position.y}px)" style:width="{position.width}px">
     <div bind:offsetHeight={height} role="tooltip"
-         style:transform="translate({position.x}px, {position.y}px)" style:max-width="{position.width}px"
-         bind:offsetWidth={cornerWidth}
-         class="{explore ? '' : 'pointer-events-none'} fixed top-0 left-0 z-[5] flex items-center rounded-b-base border-x border-b
-                border-surface-800 bg-surface-950 py-2 pr-1.5 pl-2 transition-transform duration-200 ease-out" style:gap="{gap}px">
+         class="{explore ? 'pointer-events-auto' : ''} flex max-w-full items-center rounded-b-base border-x border-b
+                border-surface-800 bg-surface-950 py-2 pr-1.5 pl-2" style:gap="{gap}px">
         <!-- (A feature's symbol, on a narrow screen, is its fixed size: see NARROW_GLYPH) -->
         <div class="[&_svg]:size-full [&>div]:size-full! {fixed ? 'shrink-0' : 'shrink'}"
              style:flex-basis="{event ? 160 : fixed ? NARROW_GLYPH : 64}px"
@@ -119,12 +125,24 @@
             {#if event}
                 <p class="max-w-full truncate {textSize} text-surface-200">{eventTitle(event)}</p>
                 {#if explore}
-                    <div class="mt-2"><ActionButton small onclick={() => onExplore(event.iso)}>Explore Track</ActionButton></div>
+                    <!-- Small, and where "Explore Track" doesn't fit (as wide as the
+                         button would be, measured out of sight, against the most the text
+                         can have), just "Explore", cut short (with an ellipsis) where that
+                         doesn't either: never the chevron -->
+                    <div class="relative mt-1.5 flex max-w-full min-w-0">
+                        <div class="invisible absolute top-0 left-0" aria-hidden="true" inert bind:offsetWidth={exploreWidth}>
+                            <ActionButton tiny onclick={() => {}}>Explore Track</ActionButton>
+                        </div>
+                        <ActionButton tiny title="Explore Track" onclick={() => onExplore(event.iso)}>
+                            <span class="min-w-0 truncate">{exploreWidth <= textRoom ? 'Explore Track' : 'Explore'}</span>
+                        </ActionButton>
+                    </div>
                 {/if}
             {:else}
                 <div class="max-w-full">{@render featureText()}</div>
             {/if}
         </div>
+    </div>
     </div>
 {:else if shown}
     <div bind:offsetWidth={width} bind:offsetHeight={height} role="tooltip"

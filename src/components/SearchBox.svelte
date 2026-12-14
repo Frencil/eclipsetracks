@@ -103,8 +103,13 @@
             }
         };
         document.addEventListener('pointerdown', onPointerDown, true);
+        // Collapsing the toolbar's tools group (see lib/toolbar.js), however it's done, closes
+        // the box with it
+        const onToolsClose = () => { if (open) { close(); } };
+        document.addEventListener('et-tools-close', onToolsClose, true);
         return () => {
             document.removeEventListener('pointerdown', onPointerDown, true);
+            document.removeEventListener('et-tools-close', onToolsClose, true);
             clearTimeout(suggestTimer);
             search.clear();
         };

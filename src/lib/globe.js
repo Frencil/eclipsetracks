@@ -865,6 +865,16 @@ function addUmbralTrack(czml) {
     });
     setDrawn('umbralTrack', track);
     updateGlobeHandles();
+    // The umbral shadow can be dragged now (where the track has an axis): its tooltips, if
+    // it's already selected or hovered, say so (see describeDraggableUmbra())
+    refreshLabels();
+}
+
+// Tooltips' descriptions, again, for what's selected and hovered (where what they say has
+// changed)
+function refreshLabels() {
+    if (selected) { onSelectFeature?.(features.get(selected.entity)?.label() ?? null); }
+    reportHovered();
 }
 
 // Every polygon of a data source, as an area (see styleArea())
