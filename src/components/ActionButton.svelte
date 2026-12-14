@@ -8,7 +8,7 @@
 </script>
 
 <button type="button" {onclick}
-        class="flex items-center gap-1 rounded-full border border-success-700 bg-surface-900 font-semibold
+        class="flex items-center gap-1 rounded-full border border-success-700 bg-surface-900 font-semibold whitespace-nowrap
                text-success-500 hover:bg-success-950 {small ? 'py-1 pr-2.5 pl-3.5 text-sm' : 'py-2 pr-4 pl-5'}">
     {@render children()}
     <ChevronRight size={small ? 16 : 18} aria-hidden="true" />

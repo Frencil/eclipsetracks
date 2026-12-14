@@ -128,11 +128,30 @@
     const speedHeight = $derived(layout.vertical ? 'h-[30px]' : 'h-[26px]');
     const speedWidth = $derived(layout.vertical ? 'w-[94px]' : 'w-[86px]');
 
-    // The block's top right corner is cut off at 45°, from the timeline's top left corner up
-    // to the block's top (`cut` pixels each way): there, the globe shows through, and takes
-    // the pointer (clip-path clips hit testing too). Its top and right borders are drawn
-    // along the cut (an SVG over the block: its own borders, transparent, keep its size).
-    const cut = $derived(Math.max(0, blockHeight - barHeight));
+    // The block's top right corner is cut off at 45° (`cut` pixels each way): there, the
+    // globe shows through, and takes the pointer (clip-path clips hit testing too). Its top
+    // and right borders are drawn along the cut (an SVG over the block: its own borders,
+    // transparent, keep its size). The cut runs from the timeline's top left corner up to
+    // the block's top, unless that comes within ZONE_CLEARANCE pixels (across) of the time
+    // zone's pill, right of the time (wider or narrower with the time and the zone): then
+    // it starts higher up the block's right edge, as far as it takes to keep clear.
+    const ZONE_CLEARANCE = 12;
+    const timeText = $derived(timeFormat.format(clockState.now));
+    const zoneText = $derived(zoneName(clockState.now));
+    let zoneLabel = $state();
+    let zoneCorner = $state(null); // the pill's top right corner, in the block's border box
+    $effect(() => {
+        // Read again as the time, the zone or the block change
+        void timeText; void zoneText; void blockWidth; void blockHeight;
+        if (!zoneLabel) { zoneCorner = null; return; }
+        // Its offsets are from the block's padding box: below its 1px top border
+        const x = zoneLabel.offsetLeft + zoneLabel.offsetWidth;
+        const y = zoneLabel.offsetTop + 1;
+        if (zoneCorner?.x !== x || zoneCorner?.y !== y) { zoneCorner = { x, y }; }
+    });
+    // Along the cut, at a height y from the block's top, the block reaches blockWidth - cut + y
+    const cut = $derived(Math.max(0, Math.min(blockHeight - barHeight,
+        zoneCorner ? blockWidth + zoneCorner.y - zoneCorner.x - ZONE_CLEARANCE : Infinity)));
     const clip = $derived(`polygon(0 0, calc(100% - ${cut}px) 0, 100% ${cut}px, 100% 100%, 0 100%)`);
     const outline = $derived(`M0 0.5 H${blockWidth - cut - 0.5} L${blockWidth - 0.5} ${cut + 0.5} V${blockHeight}`);
 </script>
@@ -149,14 +168,17 @@
         </svg>
         <div class="text-left leading-tight" aria-live="off">
             <p class="text-xs text-surface-400">{dateFormat.format(clockState.now)}</p>
-            <p class="text-surface-100">
-                <span class="text-[15px] font-semibold tabular-nums">{timeFormat.format(clockState.now)}</span>
+            <!-- A whole number of pixels tall, so the block's top (and its border) lands on a
+                 pixel -->
+            <p class="flex h-5 items-baseline gap-1 text-surface-100">
+                <span class="text-[15px] font-semibold tabular-nums">{timeText}</span>
                 {#if LOCAL_IS_UTC}
-                    <span class="text-xs text-surface-400">{zoneName(clockState.now)}</span>
+                    <span bind:this={zoneLabel} class="text-xs text-surface-400">{zoneText}</span>
                 {:else}
-                    <button type="button" onclick={() => (timeZone.utc = !timeZone.utc)}
+                    <button bind:this={zoneLabel} type="button" onclick={() => (timeZone.utc = !timeZone.utc)}
                             title={timeZone.utc ? 'Show local time' : 'Show UTC'}
-                            class="hover-accent text-xs text-surface-400">{zoneName(clockState.now)}</button>
+                            class="hover-accent rounded-full border border-surface-800 bg-surface-900 px-1.5 text-[10px] leading-4
+                                   text-surface-300 hover:bg-surface-800 active:bg-surface-700">{zoneText}</button>
                 {/if}
             </p>
         </div>
@@ -189,7 +211,8 @@
                     <button type="button" onclick={() => setClockRealTime(true)}
                             title="Relative playback speed - click to switch to real-time"
                             aria-label="Playback speed: {clockState.speed} times. Switch to real time"
-                            class="hover-accent min-w-0 flex-1 self-stretch text-center text-xs whitespace-nowrap tabular-nums">
+                            class="hover-accent min-w-0 flex-1 self-stretch rounded-full text-center text-xs whitespace-nowrap tabular-nums
+                                   hover:bg-surface-800 active:bg-surface-700">
                         {clockState.speed}×
                     </button>
                     <button type="button" disabled={!faster} onclick={() => setClockSpeed(faster)}

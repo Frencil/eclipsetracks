@@ -2,6 +2,8 @@
     import banner1x from './banner-320x65.jpg';
     import banner2x from './banner-640x130.jpg';
     import banner4x from './banner-1280x260.jpg';
+    import PanelLeftClose from '@lucide/svelte/icons/panel-left-close';
+    import PanelLeftOpen from '@lucide/svelte/icons/panel-left-open';
     import { onMount, untrack } from 'svelte';
     import { cubicOut } from 'svelte/easing';
     import { fly } from 'svelte/transition';
@@ -47,6 +49,20 @@
     const RANGE_COLUMN_WIDTH = 64;
     let clockBlockWidth = $state(0);
     let clockBlockHeight = $state(0);
+
+    // In the vertical layout, the range column collapses (sliding off to the left) by a button
+    // of its own, like the side panel's beside the globe: hanging off its top right corner,
+    // in the globe's top left corner. It's collapsed while the panel covers the globe, and,
+    // when it's uncovered, comes back as it was last left by its button (`columnIntent`:
+    // 'collapse' or 'expand', or null, never pressed: expanded). Beside the globe, it's
+    // always there.
+    const COLLAPSE_BUTTON = 40;
+    let columnIntent = $state(null);
+    const columnOpen = $derived(!layout.vertical || (!panelExpanded && columnIntent !== 'collapse'));
+    // Where what hangs from the globe's top left corner (the status tab, and, without a mouse,
+    // a tooltip: see GlobeTooltip) starts: right of the side panel's collapse button (beside
+    // the globe) or of the column's (in the vertical layout)
+    const cornerLeft = $derived(layout.vertical ? (columnOpen ? RANGE_COLUMN_WIDTH : 0) + COLLAPSE_BUTTON : COLLAPSE_BUTTON);
 
     // The vertical layout's expanded panel covers the globe: its clock waits meanwhile
     $effect(() => setGlobeCovered(layout.vertical && panelExpanded));
@@ -218,16 +234,30 @@
     <div bind:this={cesiumContainer} class="absolute inset-0"></div>
     <!-- Beside the globe, the column starts below the side panel's collapse button, as
          tall as it's wide (see SidePanel) -->
+    <!-- Above the clock's block, reaching 1px under it (it's drawn over the column), so the
+         block's height rounding to whole pixels never leaves a gap between them -->
     <RangeColumn page={navigation.page} width={RANGE_COLUMN_WIDTH} top={layout.vertical ? 0 : 40}
-               bottom={clockState.shown ? clockBlockHeight : 0} />
+               bottom={clockState.shown ? clockBlockHeight - 1 : 0} open={columnOpen} />
+    {#if layout.vertical}
+        <button type="button" onclick={() => (columnIntent = columnOpen ? 'collapse' : 'expand')}
+                aria-expanded={columnOpen}
+                aria-label={columnOpen ? 'Collapse range slider' : 'Expand range slider'}
+                title={columnOpen ? 'Collapse range slider' : 'Expand range slider'}
+                style:left="{columnOpen ? RANGE_COLUMN_WIDTH : 0}px"
+                class="btn-icon hover-accent absolute top-0 size-10 rounded-none border-r border-b border-surface-800
+                       bg-surface-950 text-surface-200 transition-[left] duration-200 ease-out hover:bg-surface-800">
+            {#if columnOpen}<PanelLeftClose size={20} />{:else}<PanelLeftOpen size={20} />{/if}
+        </button>
+    {/if}
     <!-- While the globe draws Find Eclipse Tracks' tracks, or loads an event's layers, a
-         status tab hangs from its top, right of the collapse button or, in the vertical
-         layout, the column (while the panel's collapsed: expanded, it hides the globe) -->
+         status tab hangs from its top, right of the side panel's collapse button or, in the
+         vertical layout, the column's (while the panel's collapsed: expanded, it hides the
+         globe) -->
     {#if !layout.vertical || !panelExpanded}
         {#if navigation.page === 'find' && renderingTracks}
-            <StatusTab status="Rendering Tracks..." left={layout.vertical ? RANGE_COLUMN_WIDTH : clockBarHeight} size={clockBarHeight} />
+            <StatusTab status="Rendering Tracks..." left={cornerLeft} size={COLLAPSE_BUTTON} />
         {:else if navigation.page === 'event' && loadingEvent}
-            <StatusTab status="Loading Eclipse..." left={layout.vertical ? RANGE_COLUMN_WIDTH : clockBarHeight} size={clockBarHeight} />
+            <StatusTab status="Loading Eclipse..." left={cornerLeft} size={COLLAPSE_BUTTON} />
         {/if}
     {/if}
     {#if clockState.shown}
@@ -246,6 +276,6 @@
     {#if !hovered}
         <GlobeTooltip iso={navigation.page === 'find' ? selectedIso : null}
                       feature={navigation.page === 'find' ? null : selectedFeature}
-                      anchor={selectedAnchor} onExplore={openEvent} />
+                      anchor={selectedAnchor} onExplore={openEvent} cornerLeft={layout.vertical ? cornerLeft : null} />
     {/if}
 {/if}

@@ -6,12 +6,15 @@
     // pick with the mouse or the arrow keys and Enter (hanging from the box, squared off like
     // the toolbar's other panels); Enter without one picked searches for
     // what's typed. Either way, the camera flies to the place, and the box shows its name.
+    // In the vertical layout, the box (and its suggestions) drops below the toolbar instead,
+    // flush against the globe's right edge, like the toolbar's other panels (see app.css).
     // Escape closes the box. So does pressing another of the toolbar's buttons (so only one
     // thing the toolbar opens is open at a time), or anything else while it's empty.
     // `search` finds places, and flies to them (see lib/place_search.js).
     import LoaderCircle from '@lucide/svelte/icons/loader-circle';
     import Search from '@lucide/svelte/icons/search';
     import { onMount, tick } from 'svelte';
+    import { layout } from '../lib/layout.svelte.js';
 
     let { search } = $props();
 
@@ -108,17 +111,47 @@
     });
 </script>
 
-<!-- 40px square in the group, the box hanging out leftward from under the button. Its outer
-     (bottom left) corner is rounded, as the group's first: the button's, or, open, the
-     box's. -->
-<div bind:this={root} class="et-search relative size-10 shrink-0">
+<!-- 40px square in the group, the box hanging out leftward from under the button (or, in the
+     vertical layout, dropping below the group: see above). Its outer (bottom left) corner is
+     rounded, as the group's first: the button's, or, open, the box's. -->
+{#snippet box(classes, style)}
     <input bind:this={input} bind:value={text} type="text" enterkeyhint="search" placeholder="Enter an address or landmark..."
            aria-label="Search for a place" autocomplete="off" spellcheck="false" tabindex={open ? 0 : -1}
            oninput={onInput} onkeydown={onKeyDown}
-           class="absolute top-0 right-0 h-10 rounded-bl-base border-b border-l border-surface-800 bg-surface-950
-                  text-sm text-surface-200 outline-none transition-[width,padding] duration-200 ease-out
-                  placeholder:text-surface-500 {open ? 'pr-13 pl-3' : 'pointer-events-none border-transparent p-0'}"
-           style:width={open ? 'min(260px, calc(100vw - 216px - var(--clock-bar, 0px)))' : '0px'} />
+           class="h-10 border-surface-800 bg-surface-950 text-sm text-surface-200 outline-none
+                  placeholder:text-surface-500 {classes}" {style} />
+{/snippet}
+{#snippet list(classes, width)}
+    {#if open && suggestions.length}
+        <ul role="listbox" aria-label="Places"
+            class="overflow-hidden rounded-bl-base border-x border-b border-surface-800 bg-surface-950 py-1 text-sm
+                   text-surface-200 {classes}" style:width={width}>
+            {#each suggestions as place, i (i)}
+                <li role="option" aria-selected={i === active}>
+                    <button type="button" onclick={() => go(place)} onpointerenter={() => (active = i)}
+                            class="w-full px-3 py-1.5 text-left {i === active ? 'bg-surface-800 text-warning-500' : ''}">
+                        {place.displayName}
+                    </button>
+                </li>
+            {/each}
+        </ul>
+    {/if}
+{/snippet}
+
+<div bind:this={root} class="et-search size-10 shrink-0 {layout.vertical ? '' : 'relative'}">
+    {#if layout.vertical}
+        <!-- Below the group (whose bottom border it shares), past the tools button to the
+             globe's edge: the group's its containing block -->
+        {@const width = 'min(312px, calc(100vw - 64px))'}
+        <div class="absolute top-[39px] right-[-40px] flex flex-col items-end {open ? '' : 'invisible'}">
+            {@render box(`border pr-3 pl-3 ${suggestions.length ? '' : 'rounded-bl-base'} border-r-0`, `width: ${width}`)}
+            {@render list('border-r-0', width)}
+        </div>
+    {:else}
+        {@render box(`absolute top-0 right-0 rounded-bl-base border-b border-l transition-[width,padding] duration-200 ease-out
+                      ${open ? 'pr-13 pl-3' : 'pointer-events-none border-transparent p-0'}`,
+            `width: ${open ? 'min(260px, calc(100vw - 216px - var(--clock-bar, 0px)))' : '0px'}`)}
+    {/if}
     <button type="button" onclick={() => (open ? close() : openBox())}
             aria-label={open ? 'Close search' : 'Search for a place'} title={open ? 'Close search' : 'Search for a place'}
             aria-expanded={open}
@@ -130,19 +163,7 @@
             <Search size={20} aria-hidden="true" />
         {/if}
     </button>
-    {#if open && suggestions.length}
-        <ul role="listbox" aria-label="Places"
-            class="absolute top-full right-0 overflow-hidden rounded-bl-base border-x border-b border-surface-800
-                   bg-surface-950 py-1 text-sm text-surface-200"
-            style:width="min(260px, calc(100vw - 216px - var(--clock-bar, 0px)))">
-            {#each suggestions as place, i (i)}
-                <li role="option" aria-selected={i === active}>
-                    <button type="button" onclick={() => go(place)} onpointerenter={() => (active = i)}
-                            class="w-full px-3 py-1.5 text-left {i === active ? 'bg-surface-800 text-warning-500' : ''}">
-                        {place.displayName}
-                    </button>
-                </li>
-            {/each}
-        </ul>
+    {#if !layout.vertical}
+        {@render list('absolute top-full right-0', 'min(260px, calc(100vw - 216px - var(--clock-bar, 0px)))')}
     {/if}
 </div>
