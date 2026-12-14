@@ -15,6 +15,8 @@
 // over the pixel first, and seen obliquely an area's volume covers its neighbours' pixels,
 // so areas sharing a primitive would take each other's colours (most visibly, a
 // highlighted one's) in jagged patches.
+//
+// Areas may be outlined (see setOutline()): a line round each, over it, built along with it.
 
 const Cesium = window.Cesium;
 
@@ -26,7 +28,8 @@ export class MovingAreas {
     #primitives = new Set();
     #time = null; // when the primitive was built for
     #dirty = true;
-    #ready = false; // whether Cesium can build ground primitives at once yet
+    #ready = false; // whether Cesium can build ground primitives (and lines) at once yet
+    #outline = null; // { entities (an array), color, width }
     #removers;
 
     // scene: the Cesium scene; parent: the primitive collection to draw in; dataSource: a
@@ -40,7 +43,8 @@ export class MovingAreas {
             this.#dirty = true;
         }));
         scene.preRender.addEventListener(this.#update, this);
-        Cesium.GroundPrimitive.initializeTerrainHeights().then(() => { this.#ready = true; });
+        Promise.all([Cesium.GroundPrimitive.initializeTerrainHeights(),
+            Cesium.GroundPolylinePrimitive.initializeTerrainHeights()]).then(() => { this.#ready = true; });
     }
 
     destroy() {
@@ -51,6 +55,17 @@ export class MovingAreas {
 
     set visible(visible) {
         this.#collection.show = visible;
+    }
+
+    // Outline areas (some of the entities: an array, empty for none) with a line of a colour
+    // and width (pixels)
+    setOutline(entities, color, width) {
+        const was = this.#outline;
+        if (!entities.length && !was) { return; }
+        if (was && was.color === color && was.width === width && was.entities.length === entities.length
+            && was.entities.every((entity, i) => entity === entities[i])) { return; }
+        this.#outline = entities.length ? { entities: [...entities], color, width } : null;
+        this.#dirty = true;
     }
 
     // Whether what the scene picked at a point on the screen is one of these areas
@@ -85,6 +100,20 @@ export class MovingAreas {
                 appearance: new Cesium.PerInstanceColorAppearance({ flat: true, translucent: true }),
                 asynchronous: false,
             })));
+            if (this.#outline?.entities.includes(entity)) {
+                const { color: lineColor, width } = this.#outline;
+                this.#primitives.add(this.#collection.add(new Cesium.GroundPolylinePrimitive({
+                    geometryInstances: new Cesium.GeometryInstance({
+                        id: entity,
+                        geometry: new Cesium.GroundPolylineGeometry({
+                            positions: hierarchy.positions, width, loop: true, arcType: Cesium.ArcType.GEODESIC,
+                        }),
+                        attributes: { color: Cesium.ColorGeometryInstanceAttribute.fromColor(lineColor) },
+                    }),
+                    appearance: new Cesium.PolylineColorAppearance(),
+                    asynchronous: false,
+                })));
+            }
         }
     }
 }

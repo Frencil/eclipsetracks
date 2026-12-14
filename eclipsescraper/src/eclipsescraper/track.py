@@ -210,9 +210,10 @@ class EclipseTrack:
     def CentralLon(self, row):
         return self.parseLatLon(row[11],row[12])
 
+    # Missing ("-"), or 0.000 where NASA has none to give (as in 2044-02-28's limits rows)
     def MSDiamRatio(self, row):
         try:
-            return float(row[13])
+            return float(row[13]) or None
         except ValueError:
             return None
 
@@ -312,10 +313,12 @@ class EclipseTrack:
     # umbral shadow (a separate CZML document with no clock) is on the Earth.
     #
     # The track's lines are the path table's, unless `lines` gives the modeled ones
-    # (shadow.umbral_track_lines(): {"north", "central", "south"} lists of (lon, lat)), which
-    # run on to the track's ends. Its outline (the fill) is the northern limit, then the
-    # southern one back, joined at each end: through the central line's end, where modeled
-    # (which is on the curve the track ends at), or straight across, from the path table.
+    # (shadow.umbral_track_lines(): {"north", "central", "south", "start", "end"} lists of
+    # (lon, lat)), which outline everywhere the umbra touches. Its outline (the fill) is the
+    # northern limit, the end, then the southern limit back, and the start: points joining
+    # the limits' ends, if any (the modeled limits meet at their ends, so there are none,
+    # and the points they share aren't repeated); from the path table, straight across.
+    # The central line is left out if there's none (a non-central eclipse's).
     def czml(self, extra_interval=None, lines=None):
 
         iso = self.date.isoformat()
@@ -335,13 +338,19 @@ class EclipseTrack:
                      for side in ('north', 'central', 'south')}
             caps = ([], [])
         else:
-            caps = ([lines['central'][-1]], [lines['central'][0]])
+            caps = (list(lines['end']), list(lines['start']))
         north_polyline_degrees = degrees(lines['north'])
         central_polyline_degrees = degrees(lines['central'])
         south_polyline_degrees = degrees(lines['south'])
 
-        # Generate a list of positions representing the track as an enclosed polygon
-        track_polygon_positions = degrees(lines['north'] + caps[0] + lines['south'][::-1] + caps[1])
+        # Generate a list of positions representing the track as an enclosed polygon, without
+        # repeating points the limits share at their ends
+        back = lines['south'][::-1]
+        if not caps[0] and back and back[0] == lines['north'][-1]:
+            back = back[1:]
+        if not caps[1] and back and back[-1] == lines['north'][0]:
+            back = back[:-1]
+        track_polygon_positions = degrees(lines['north'] + caps[0] + back + caps[1])
 
         packets = [
             Packet(
@@ -375,11 +384,32 @@ class EclipseTrack:
         if ratios:
             packets.append(Packet(id="track_properties_%s" % iso,
                                   properties={"diameterRatio": [min(ratios), max(ratios)]}))
-        for line_id, degrees, rgba in (
-            ("track_north_line", north_polyline_degrees, TRACK_LIMIT_RGBA),
-            ("track_central_line", central_polyline_degrees, TRACK_CENTRAL_RGBA),
-            ("track_south_line", south_polyline_degrees, TRACK_LIMIT_RGBA),
+        # The central line's points with their times, where they're known (see
+        # umbral_track_lines()): {"epoch": UTC, "samples": [seconds after it, lon, lat, ...],
+        # "contacts": [seconds before, seconds after, ...]}, for the site to find when the
+        # shadow's centred on any point along it, and when the umbra reaches it and leaves it
+        # (each that many seconds before and after it's centred; null where not found)
+        axis = (lines or {}).get('axis') or []
+        central_properties = None
+        if len(axis) > 1:
+            epoch = axis[0][0]
+            seconds = lambda a, b: None if a is None or b is None else round(abs((a - b).total_seconds()), 1)
+            central_properties = {"axis": {
+                "epoch": epoch.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
+                "samples": [v for t, lon, lat, *_ in axis
+                            for v in (round((t - epoch).total_seconds(), 2), round(lon, 4), round(lat, 4))],
+            }}
+            if all(len(sample) == 5 for sample in axis):
+                central_properties["axis"]["contacts"] = [v for t, _lon, _lat, enter, leave in axis
+                                                          for v in (seconds(t, enter), seconds(leave, t))]
+        for line_id, degrees, rgba, properties in (
+            ("track_north_line", north_polyline_degrees, TRACK_LIMIT_RGBA, None),
+            ("track_central_line", central_polyline_degrees, TRACK_CENTRAL_RGBA, central_properties),
+            ("track_south_line", south_polyline_degrees, TRACK_LIMIT_RGBA, None),
         ):
+            if len(degrees) < 6:  # under two points: no line
+                continue
+            extra = {"properties": properties} if properties else {}
             packets.append(
                 Packet(
                     id="%s_%s" % (line_id, iso),
@@ -390,6 +420,7 @@ class EclipseTrack:
                         material=PolylineMaterial(solidColor=solid(rgba)),
                         positions=PositionList(cartographicDegrees=degrees),
                     ),
+                    **extra,
                 )
             )
 

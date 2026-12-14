@@ -189,8 +189,8 @@ def _track_lines(elements):
 
 def _modeled_track_lines(events, all_elements):
     """Every event's modeled umbral track lines (or None, where it has no Besselian elements
-    or the model gives no whole track; or the exception raised), by iso: a few seconds an
-    event, so worked out in parallel"""
+    or its umbra misses the Earth; or the exception raised), by iso: a few seconds an event
+    (a minute or two where it takes the area the umbra sweeps), so worked out in parallel"""
     isos = [iso for iso, _url, _flags in events if iso in all_elements]
     if len(isos) > 1:
         with concurrent.futures.ProcessPoolExecutor(max_workers=min(len(isos), os.cpu_count() or 1)) as pool:
@@ -264,7 +264,7 @@ def cmd_czml(args, events):
         # The track's clock covers the shadows, since their documents have no clock
         clock = (min(w[0] for w in windows), max(w[1] for w in windows)) if windows else None
         track_file = umbral_track_path(args.czml_dir, iso)
-        # Its lines run on to its ends where they're modeled; otherwise they're the path table's
+        # Its lines are modeled (see umbral_track_lines()), or the path table's where there's no model
         lines = modeled.get(iso)
         if isinstance(lines, Exception):
             raise lines

@@ -152,7 +152,11 @@ class BesselianElements:
 
     def at(self, utc):
         """Element values at a UTC datetime, with d and mu converted to radians."""
-        t = self.t(utc)
+        return self.at_hours(self.t(utc))
+
+    def at_hours(self, t):
+        """Element values at t hours of TDT from t0 (see at()): for evaluating them many
+        times over, without converting times."""
         v = {e: sum(c * t ** n for n, c in enumerate(cs)) for e, cs in self.coefficients.items()}
         v["d"] = math.radians(v["d"])
         # mu is referred to the ephemeris meridian, which lies 1.002738 * delta T seconds of

@@ -16,12 +16,14 @@
     import SidePanel from './components/SidePanel.svelte';
     import StatusTab from './components/StatusTab.svelte';
     import ClockControls from './components/ClockControls.svelte';
+    import RangeColumn from './components/RangeColumn.svelte';
     import GlobeTooltip from './components/GlobeTooltip.svelte';
     import EventPage from './pages/EventPage.svelte';
     import FindPage from './pages/FindPage.svelte';
 
     let cesiumContainer;
     let globeArea;
+    let globeHeight = $state(0); // for the toolbar's drop down panels' height (see app.css)
 
     // The panel starts expanded only when the screen has room for it beside the globe (see
     // lib/layout.svelte.js). Changing layouts (e.g. rotating a phone) applies the default
@@ -37,10 +39,14 @@
 
     // The event's clock's controls, along the globe's bottom: the timeline's height (a little
     // taller in the vertical layout, to be easier to touch), and the block beside it's width
-    // (see ClockControls). Cesium's credits go at the right: above the timeline, or, without
-    // it, beside the fullscreen button, which is as tall as the timeline (see app.css).
+    // (and height, for the range column up the globe's left edge to end above it: see
+    // ClockControls). Cesium's credits go at the right: above the timeline, or, without it,
+    // beside the fullscreen button, which is as tall as the timeline (see app.css).
     const clockBarHeight = $derived(layout.vertical ? 44 : 40);
+    // The range column's width (see RangeColumn): room for its fields' HH:MM
+    const RANGE_COLUMN_WIDTH = 64;
     let clockBlockWidth = $state(0);
+    let clockBlockHeight = $state(0);
 
     // The vertical layout's expanded panel covers the globe: its clock waits meanwhile
     $effect(() => setGlobeCovered(layout.vertical && panelExpanded));
@@ -87,7 +93,7 @@
         if (!event) { return; }
         untrack(() => {
             const reshown = showEvent(event, {
-                flyTo: fromPage !== 'find',
+                flyTo: fromPage !== 'find' || flyToOpened,
                 onHover: label => (hoveredFeature = label),
                 onSelect: label => (selectedFeature = label),
                 onSelectedMove: position => (selectedAnchor = position),
@@ -99,6 +105,7 @@
                 '?show=' + event.iso + (firstEvent ? document.location.hash : reshown ? viewHash() : '')
             );
             firstEvent = false;
+            flyToOpened = false;
             window._paq?.push(['trackPageView', '[Eclipse ISO] ' + event.iso]);
         });
     });
@@ -116,12 +123,17 @@
     let selectedFeature = $state.raw(null);
     let selectedAnchor = $state.raw(null);
 
-    // A track clicked on the globe, or explored from its tooltip, opens its event's page:
-    // in the vertical layout, expanding the panel to show it
-    function openEvent(iso) {
+    // A track clicked on the globe, or explored from its tooltip, opens its event's page: in
+    // the vertical layout, behind the collapsed panel (without the pages' swipe, unseen), so
+    // the event shows on the globe. From Find Eclipse Tracks, the camera stays where it is
+    // (the track's in view), unless it's opened from elsewhere (`flyTo`: the list of
+    // matching tracks), when it flies to the event, as from any other page.
+    let flyToOpened = false;
+    function openEvent(iso, { flyTo = false } = {}) {
+        flyToOpened = flyTo;
         eclipses.select(iso);
-        navigation.go('event');
-        if (layout.vertical) { panelExpanded = true; }
+        navigation.go('event', { swipe: !layout.vertical });
+        if (layout.vertical) { panelExpanded = false; }
     }
 
     // The title's banner, at the scale for the screen's pixel density, dimmed a little for
@@ -134,9 +146,11 @@
     const WIDE_BANNER = banner(`url("${banner2x}") 1x, url("${banner4x}") 2x`);
 
     // Pages swipe sideways, the panel's width: deeper pages come in from the right, and back
-    // toward the root from the left
+    // toward the root from the left. Unless the move says not to (see navigation.go()): then
+    // the new page just replaces the old.
     let panelWidth = $state(320);
-    const swipe = sign => ({ x: sign * panelWidth * navigation.direction, opacity: 1, duration: 250, easing: cubicOut });
+    const swipe = sign => ({ x: sign * panelWidth * navigation.direction, opacity: 1,
+                             duration: navigation.swipe ? 250 : 0, easing: cubicOut });
 
     // Keep the globe's layers in step with their toggles
     $effect(() => {
@@ -156,20 +170,8 @@
                        {layout.vertical ? 'h-[65px]' : 'aspect-[64/13]'}"
                 style:background-image={layout.vertical ? WIDE_BANNER : BANNER}>EclipseTracks.org</h1>
 
-            <!-- The tabs stay put while the page below them swipes. While the globe draws
-                 Find Eclipse Tracks' tracks, or loads an event's layers, a status tab hangs
-                 off them: beside the panel, or, in the vertical layout, under the header,
-                 while the panel's collapsed (expanded, it hides the globe). -->
-            <div class="relative">
-                <PageTabs bind:expanded={panelExpanded} />
-                {#if !layout.vertical || !panelExpanded}
-                    {#if navigation.page === 'find' && renderingTracks}
-                        <StatusTab status="Rendering Tracks..." below={layout.vertical} />
-                    {:else if navigation.page === 'event' && loadingEvent}
-                        <StatusTab status="Loading Eclipse..." below={layout.vertical} />
-                    {/if}
-                {/if}
-            </div>
+            <!-- The tabs stay put while the page below them swipes -->
+            <PageTabs bind:expanded={panelExpanded} />
         </div>
     {/snippet}
 
@@ -181,7 +183,7 @@
             <div class="col-start-1 row-start-1 overflow-y-auto {layout.vertical ? '' : 'bg-surface-950'}"
                  in:fly={swipe(1)} out:fly={swipe(-1)}>
                 {#if navigation.page === 'find'}
-                    <FindPage onShowGlobe={() => (panelExpanded = false)} />
+                    <FindPage onShowGlobe={() => (panelExpanded = false)} onOpenEvent={iso => openEvent(iso, { flyTo: true })} />
                 {:else}
                     <EventPage onShowGlobe={() => (panelExpanded = false)} />
                 {/if}
@@ -204,9 +206,9 @@
 <!-- The globe fills the screen, less the expanded panel beside it where there's room for
      both, or, in the vertical layout, less the panel's header and footer (its page
      overlays the globe). The globe resizes at once rather than animating with the panel, so
-     Cesium resizes once per toggle. Its clock's controls go over its bottom, and go
-     fullscreen with it. -->
-<div bind:this={globeArea} style:top={layout.vertical ? headerHeight + 'px' : null}
+     Cesium resizes once per toggle. Its clock's controls go over its bottom, and the time
+     range's column up its left edge, and go fullscreen with it. -->
+<div bind:this={globeArea} bind:clientHeight={globeHeight} style:--globe-height="{globeHeight}px" style:top={layout.vertical ? headerHeight + 'px' : null}
      style:bottom={layout.vertical ? footerHeight + 'px' : null}
      style:--clock-bar="{clockBarHeight}px"
      style:--credits-left={clockState.shown ? clockBlockWidth + 5 + 'px' : null}
@@ -214,17 +216,36 @@
      style:--credits-bottom={clockState.shown ? clockBarHeight + 3 + 'px' : null}
      class="absolute inset-y-0 right-0 {panelExpanded && !layout.vertical ? 'left-80' : 'left-0'}">
     <div bind:this={cesiumContainer} class="absolute inset-0"></div>
+    <!-- Beside the globe, the column starts below the side panel's collapse button, as
+         tall as it's wide (see SidePanel) -->
+    <RangeColumn page={navigation.page} width={RANGE_COLUMN_WIDTH} top={layout.vertical ? 0 : 40}
+               bottom={clockState.shown ? clockBlockHeight : 0} />
+    <!-- While the globe draws Find Eclipse Tracks' tracks, or loads an event's layers, a
+         status tab hangs from its top, right of the collapse button or, in the vertical
+         layout, the column (while the panel's collapsed: expanded, it hides the globe) -->
+    {#if !layout.vertical || !panelExpanded}
+        {#if navigation.page === 'find' && renderingTracks}
+            <StatusTab status="Rendering Tracks..." left={layout.vertical ? RANGE_COLUMN_WIDTH : clockBarHeight} size={clockBarHeight} />
+        {:else if navigation.page === 'event' && loadingEvent}
+            <StatusTab status="Loading Eclipse..." left={layout.vertical ? RANGE_COLUMN_WIDTH : clockBarHeight} size={clockBarHeight} />
+        {/if}
+    {/if}
     {#if clockState.shown}
-        <ClockControls barHeight={clockBarHeight} bind:blockWidth={clockBlockWidth} />
+        <ClockControls barHeight={clockBarHeight} bind:blockWidth={clockBlockWidth} bind:blockHeight={clockBlockHeight} />
     {/if}
 </div>
 
 <!-- Tooltips for what's on the globe, while it's in sight (not covered by the vertical
-     layout's expanded panel) -->
+     layout's expanded panel): one at a time. Hovering something other than what's selected
+     shows its tooltip in place of the selected one's, which comes back (where it was) once
+     the mouse leaves it. -->
 {#if !(layout.vertical && panelExpanded)}
+    {@const hovered = navigation.page === 'find' ? hoveredIso : hoveredFeature}
     <GlobeTooltip iso={navigation.page === 'find' ? hoveredIso : null}
                   feature={navigation.page === 'find' ? null : hoveredFeature} />
-    <GlobeTooltip iso={navigation.page === 'find' ? selectedIso : null}
-                  feature={navigation.page === 'find' ? null : selectedFeature}
-                  anchor={selectedAnchor} onExplore={openEvent} />
+    {#if !hovered}
+        <GlobeTooltip iso={navigation.page === 'find' ? selectedIso : null}
+                      feature={navigation.page === 'find' ? null : selectedFeature}
+                      anchor={selectedAnchor} onExplore={openEvent} />
+    {/if}
 {/if}

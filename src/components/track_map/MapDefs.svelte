@@ -6,11 +6,11 @@
     //     for each of the maps' projections (see lib/track_map/geometry.js)
     //   #eclipse-total, #eclipse-annular, #eclipse-hybrid: event type symbols, 100 x 100,
     //     drawn in the fill color of the <use> (and the hybrid's divider in its stroke color)
-    import { circle, corona } from '../../lib/eclipse_symbols.js';
+    import { circle, corona, totalCorona } from '../../lib/eclipse_symbols.js';
     import { loadLandPaths } from '../../lib/track_map/data.js';
 
     // The ring of sunlight around the Moon in an annular eclipse, reaching the corona's rays
-    const ring = circle(31) + circle(19);
+    const ring = circle(31) + circle(23);
 </script>
 
 <svg width="0" height="0" class="absolute" aria-hidden="true">
@@ -21,9 +21,9 @@
             {/each}
         {/await}
 
-        <!-- Total: the corona alone -->
+        <!-- Total: the corona alone, its rays longer -->
         <symbol id="eclipse-total" viewBox="0 0 100 100">
-            <path d={corona} stroke="none" />
+            <path d={totalCorona} stroke="none" />
         </symbol>
         <!-- Annular: the corona around a ring -->
         <symbol id="eclipse-annular" viewBox="0 0 100 100">

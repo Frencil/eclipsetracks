@@ -27,6 +27,14 @@ class Filters {
         ({ from: this.fromYear, to: this.toYear } = defaultYearRange());
     }
 
+    // Set the date range (years, from <= to): from the first year with events, or through
+    // the last, it's unbounded on that side. (The Date Range filter and the range column
+    // both set it, so they're always in step.)
+    setYears(from, to) {
+        this.fromYear = from <= eclipses.firstYear ? null : from;
+        this.toYear = to >= eclipses.lastYear ? null : to;
+    }
+
     matches(event) {
         return (this.types.size === 0 || this.types.has(event.type))
             && (this.regions.size === 0 || event.regions.some(r => this.regions.has(r)))
@@ -39,3 +47,16 @@ class Filters {
 }
 
 export const filters = new Filters();
+
+// Which filter category's section is expanded (see FilterSections): 'dates', 'type',
+// 'geography', 'list' or null. The chips that stand for a category open it (see
+// FilterChips).
+export const filterSections = $state({ open: null });
+
+// The date range's two sliders (the Date Range filter's and the range column's, on Find
+// Eclipse Tracks): which part of each ('handle0', 'handle1', 'bar' or null) is hovered and
+// dragged, so each lights up its companion in the other (see RangeSlider)
+export const yearSliders = $state({
+    filter: { hovered: null, dragging: null },
+    column: { hovered: null, dragging: null },
+});

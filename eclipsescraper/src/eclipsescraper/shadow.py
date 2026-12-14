@@ -828,61 +828,454 @@ def shadow_limits(elements, cone=PENUMBRA, step_seconds=30, max_gap_km=50.0, min
     return limits
 
 
-# The umbral track's lines, modeled: NASA's path tables only cover the times the whole of the
-# umbra is on the Earth, so a track drawn from them stops short of its ends, cut off
-# straight. The model's limits run on to where they meet sunrise or sunset, and so does its
-# central line, between them; together they bound the whole track (see umbral_track_lines).
+# The area a shadow sweeps
+# ------------------------
+# Everywhere a shadow touches over the whole time it's on the Earth: the umbral track (see
+# umbral_track_lines), and a penumbral magnitude's, where its limits alone don't bound it
+# (see penumbral_track_czml). Where the shadow is wholly on the Earth, its edge is the
+# shadow's limits, but at either end, while the shadow hangs off the Earth's edge along
+# the sunrise or sunset line, its corners there reach on past where the limits meet that
+# line; and a limit can be missing or broken, as where the shadow runs along the sunrise or
+# sunset line, or covers a pole.
+#
+# A ground point is in it if, at some instant, it's both inside the shadow's cone and on the
+# sunlit side of the Earth (as for the shadow's outline: see ShadowSnapshot.cone_point).
+# How far it is from both, at the instant it's nearest (_SweptField), changes no faster
+# than about the ground distance moved (in equatorial radii), so wherever the point is
+# further than that from being in it, a whole cell of ground around it is ruled out (or
+# in). The area's edge is traced (by marching squares) on a grid of cells in an azimuthal
+# equidistant projection about the area's middle: coarse cells where that rules the edge
+# out, divided down to cells SWEPT_CELL_KM across where it can't, and found along their
+# sides by bisection. That traces the edge to metres (2027-02-06's matches its modeled
+# limits to within 10 m), but for cutting corners by up to a fraction of a cell.
+SWEPT_CELL_KM = 4.0
+# How often the shadow is sampled to find the instant each point is nearest it, before
+# refining that by golden-section search
+SWEPT_SCAN_SECONDS = 300
+# How fast (equatorial radii per radius of ground distance, at most) a point's distance from
+# the shadow changes, with a margin: from its cone (1) plus its slant (tan f, ~0.005), or
+# from the sunlit side (the curvature of the ellipsoid, up to 1/b ~ 1.0034)
+_SWEPT_LIPSCHITZ = 1.05
+
+
+class _SweptField:
+    """For a ground point: how far (equatorial radii, on the fundamental plane) it is from
+    the shadow's area, at the instant it's nearest; negative inside. At each instant that's
+    the greater of how far it is outside the cone and how far it is from the sunlit side
+    (the sine of the Sun's altitude, negated), and its least over the shadow's window.
+
+    Evaluated hundreds of thousands of times for an area, so the elements are evaluated
+    here directly (as BesselianElements.at_hours() does, and Cone.at()), not through them."""
+
+    def __init__(self, elements, cone, start, end, scan_seconds=SWEPT_SCAN_SECONDS):
+        coefficients = elements.coefficients
+        self._polynomials = [list(reversed(coefficients[e])) for e in ("x", "y", "d", "mu", "l1", "l2")]
+        self._mu_offset = 0.00417807 * elements.delta_t  # see BesselianElements.at_hours()
+        if cone.magnitude is None:
+            self._cone = (0.0, 1.0, elements.tan_f2)  # l = a l1 + b l2, and tan f
+        else:
+            m = cone.magnitude
+            self._cone = (1 - m, -m, elements.tan_f1 - m * (elements.tan_f1 + elements.tan_f2))
+        t0, t1 = elements.t(start), elements.t(end)
+        n = max(2, math.ceil((t1 - t0) * 3600 / scan_seconds))
+        self.times = [t0 + (t1 - t0) * i / n for i in range(n + 1)]
+        self.frames = [self._frame(t) for t in self.times]
+
+    def _frame(self, t):
+        x, y, d, mu, l1, l2 = (self._horner(p, t) for p in self._polynomials)
+        a, b, tan_f = self._cone
+        d, mu = math.radians(d), math.radians((mu - self._mu_offset) % 360)
+        cd, sd, cm, sm = math.cos(d), math.sin(d), math.cos(mu), math.sin(mu)
+        # x, y, l, tan f, then the fundamental frame's axes (as fundamental_frame())
+        return (x, y, a * l1 + b * l2, tan_f, sm, cm, 0.0, -sd * cm, sd * sm, cd, cd * cm, -cd * sm, sd)
+
+    @staticmethod
+    def _horner(p, t):
+        v = 0.0
+        for c in p:
+            v = v * t + c
+        return v
+
+    @staticmethod
+    def _distance(frame, p, normal):
+        x, y, l, tan_f, x0, x1, x2, y0, y1, y2, z0, z1, z2 = frame
+        px, py, pz = p
+        zeta = px * z0 + py * z1 + pz * z2
+        outside = (math.hypot(px * x0 + py * x1 + pz * x2 - x, px * y0 + py * y1 + pz * y2 - y)
+                   - abs(l - zeta * tan_f))
+        dark = -(normal[0] * z0 + normal[1] * z1 + normal[2] * z2)
+        return outside if outside > dark else dark
+
+    def __call__(self, p, normal):
+        """p: an ECEF point on the ellipsoid; normal: its unit surface normal"""
+        distance, frame = self._distance, self._frame
+        values = [distance(f, p, normal) for f in self.frames]
+        i = min(range(len(values)), key=values.__getitem__)
+        # Nearest between the samples either side of the nearest sample (at each instant
+        # it's the greater of two distances each changing smoothly and with one minimum
+        # over a window of hours, so it has one minimum too)
+        a, b = self.times[max(i - 1, 0)], self.times[min(i + 1, len(self.times) - 1)]
+        g = (3 - math.sqrt(5)) / 2
+        c, d = a + g * (b - a), b - g * (b - a)
+        fc, fd = distance(frame(c), p, normal), distance(frame(d), p, normal)
+        while (b - a) * 3600 > 0.05:  # to within 50 ms of the nearest instant
+            if fc < fd:
+                b, d, fd = d, c, fc
+                c = a + g * (b - a)
+                fc = distance(frame(c), p, normal)
+            else:
+                a, c, fc = c, d, fd
+                d = b - g * (b - a)
+                fd = distance(frame(d), p, normal)
+        return min(values[i], fc, fd)
+
+
+def _unit(v):
+    r = math.sqrt(_dot(v, v))
+    return (v[0] / r, v[1] / r, v[2] / r)
+
+
+def _cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _direction(lon, lat):
+    """The unit vector toward (lon, lat), on the sphere: for where things are, not how far"""
+    lo, la = math.radians(lon), math.radians(lat)
+    return (math.cos(la) * math.cos(lo), math.cos(la) * math.sin(lo), math.sin(la))
+
+
+class _Azimuthal:
+    """An azimuthal equidistant projection of directions about centre (a unit vector): plane
+    coordinates are radians from the centre, so ground distances (in equatorial radii) are
+    no greater than distances on the plane."""
+
+    def __init__(self, centre):
+        self.centre = centre
+        self.east = _unit(_cross((0.0, 0.0, 1.0) if abs(centre[2]) < 0.9 else (1.0, 0.0, 0.0), centre))
+        self.north = _cross(centre, self.east)
+
+    def project(self, u):
+        x, y = _dot(u, self.east), _dot(u, self.north)
+        sin = math.hypot(x, y)
+        scale = math.atan2(sin, _dot(u, self.centre)) / sin if sin > 1e-15 else 1.0
+        return x * scale, y * scale
+
+    def surface(self, x, y):
+        """The ECEF point on the ellipsoid at plane coordinates (x, y), and its unit normal"""
+        angle = math.hypot(x, y)
+        s = math.sin(angle) / angle if angle > 1e-15 else 1.0
+        u = _combine((math.cos(angle), self.centre), (x * s, self.east), (y * s, self.north))
+        r = 1 / math.sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2] / _B2)
+        p = (u[0] * r, u[1] * r, u[2] * r)
+        return p, _unit(_m(p))
+
+
+def _swept_loops(elements, cone, window, cell_km=SWEPT_CELL_KM):
+    """The edge of the area the shadow sweeps (see above), traced: closed loops of (lon, lat)
+    (first points not repeated at their ends), as many as there are pieces of the area wider
+    than about a cell"""
+    start, end = window
+    # The area's rough extent, from the shadow's outline through its window, padded for the
+    # ground it covers between those (and more)
+    directions = []
+    for i in range(41):
+        outline = shadow_outline(elements, start + (end - start) * i / 40, 24, cone)
+        directions += [_direction(*p) for p in outline or []]
+    if not directions:
+        return []
+    projection = _Azimuthal(_unit(tuple(sum(d[k] for d in directions) for k in range(3))))
+    xy = [projection.project(d) for d in directions]
+    pad = 0.05  # radians: ~320 km
+    x0, y0 = min(x for x, _ in xy) - pad, min(y for _, y in xy) - pad
+    size = max(max(x for x, _ in xy) + pad - x0, max(y for _, y in xy) + pad - y0)
+    cells = 2 ** max(0, math.ceil(math.log2(size / (cell_km / _A_KM))))
+    step = size / cells
+
+    field = _SweptField(elements, cone, start, end)
+    values = {}
+
+    def at(i, j):  # the field at grid point (i, j), each worked out once
+        if (i, j) not in values:
+            values[i, j] = field(*projection.surface(x0 + i * step, y0 + j * step))
+        return values[i, j]
+
+    # Divide cells down to the finest wherever the edge can't be ruled out (where it is, it
+    # crosses the finest cells' sides, and so does where it crosses into each next one)
+    finest = []
+    stack = [(0, 0, cells)]
+    while stack:
+        i, j, width = stack.pop()
+        if width == 1:
+            finest.append((i, j))
+            continue
+        half = width // 2
+        if abs(at(i + half, j + half)) > _SWEPT_LIPSCHITZ * half * step * math.sqrt(2):
+            continue
+        stack += [(i, j, half), (i + half, j, half), (i, j + half, half), (i + half, j + half, half)]
+
+    crossings = {}  # a cell side (its ends, ordered) => where the edge crosses it
+
+    def crossing(a, b):
+        side = (a, b) if a < b else (b, a)
+        if side not in crossings:
+            (ia, ja), (ib, jb) = side
+
+            def along(u):  # the point a fraction u of the way along the side
+                return x0 + (ia + (ib - ia) * u) * step, y0 + (ja + (jb - ja) * u) * step
+
+            # By false position (the field changes smoothly along a side, so it closes in
+            # on where it's 0 in a few steps), Illinois-style (halving the value kept at an
+            # end that stays put, so neither end sticks), to within a metre or so
+            lo, flo, hi, fhi, kept = 0.0, at(ia, ja), 1.0, at(ib, jb), 0
+            u = 0.5
+            for _ in range(40):
+                u = (lo * fhi - hi * flo) / (fhi - flo)
+                if (hi - lo) * step * _A_KM < 0.001:
+                    break
+                fu = field(*projection.surface(*along(u)))
+                if fu == 0:
+                    break
+                if (fu < 0) == (flo < 0):
+                    lo, flo = u, fu
+                    if kept == -1:
+                        fhi /= 2
+                    kept = -1
+                else:
+                    hi, fhi = u, fu
+                    if kept == 1:
+                        flo /= 2
+                    kept = 1
+            crossings[side] = along(u)
+        return side
+
+    # Marching squares: each cell the edge crosses joins where it crosses its sides
+    links = {}
+    for i, j in finest:
+        corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+        inside = [at(*corner) < 0 for corner in corners]
+        crossed = [k for k in range(4) if inside[k] != inside[(k + 1) % 4]]
+        if not crossed:
+            continue
+        sides = {k: crossing(corners[k], corners[(k + 1) % 4]) for k in crossed}
+        if len(crossed) == 2:
+            pairs = [(sides[crossed[0]], sides[crossed[1]])]
+        else:  # a saddle: in or out across the middle, as the middle is
+            if (field(*projection.surface(x0 + (i + 0.5) * step, y0 + (j + 0.5) * step)) < 0) == inside[0]:
+                pairs = [(sides[0], sides[1]), (sides[2], sides[3])]
+            else:
+                pairs = [(sides[3], sides[0]), (sides[1], sides[2])]
+        for a, b in pairs:
+            links.setdefault(a, []).append(b)
+            links.setdefault(b, []).append(a)
+
+    loops, seen = [], set()
+    for first in links:
+        if first in seen:
+            continue
+        loop, previous, current = [first], None, first
+        seen.add(first)
+        while True:
+            following = [side for side in links[current] if side != previous]
+            if not following or following[0] in seen:
+                break
+            previous, current = current, following[0]
+            seen.add(current)
+            loop.append(current)
+        loops.append([ecef_to_geodetic(projection.surface(*crossings[side])[0]) for side in loop])
+    return [loop for loop in loops if len(loop) >= 3]
+
+
+def swept_area(elements, cone=UMBRA, window=None, spine=None, cell_km=SWEPT_CELL_KM):
+    """The outline of everywhere the shadow touches the sunlit Earth over its window (see
+    above; window: shadow_window()'s, if already worked out), as a closed loop of (lon, lat)
+    (its first point not repeated at its end), or None if the shadow misses the Earth.
+
+    Where the area narrows to under about a cell across, its edge is traced in pieces, as
+    where a hybrid eclipse turns between annular and total (its umbra narrowing to
+    nothing): given a spine, a line of (lon, lat) through the area, as the umbra's central
+    line is, the pieces are joined along it (see _bridged), so the outline runs along the
+    spine wherever the area is too narrow to trace; otherwise (never yet seen) it's the
+    longest piece."""
+    window = window or shadow_window(elements, cone)
+    if window is None:
+        return None
+    loops = _swept_loops(elements, cone, window, cell_km)
+    if not loops:
+        return None
+    if len(loops) == 1 or not spine or len(spine) < 2:
+        return max(loops, key=len)
+    return _bridged(loops, spine)
+
+
+def _bridged(loops, spine):
+    """Loops of (lon, lat), pieces of one area along a spine (see swept_area), as one loop:
+    in order along the spine, each joined to those before it by a bridge from the nearest
+    point of theirs to the nearest of its, along the spine between them (if any of it is),
+    and back, so the loop runs out along one side of the bridge and back along the other,
+    an area of none."""
+    spine_km = [_ecef_km(*p) for p in spine]
+
+    def along(p):  # the index of the point of the spine nearest p
+        q = _ecef_km(*p)
+        return min(range(len(spine_km)), key=lambda k: math.dist(q, spine_km[k]))
+
+    def area(loop):  # signed, about the loop's middle: which way round it runs
+        projection = _Azimuthal(_unit(tuple(sum(_direction(*p)[k] for p in loop) for k in range(3))))
+        xy = [projection.project(_direction(*p)) for p in loop]
+        return sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(xy, xy[1:] + xy[:1]))
+
+    pieces = sorted(loops, key=lambda loop: min(along(p) for p in loop[::max(1, len(loop) // 50)]))
+    merged = pieces[0] if area(pieces[0]) > 0 else pieces[0][::-1]
+    for piece in pieces[1:]:
+        piece = piece if area(piece) > 0 else piece[::-1]  # all the same way round
+        merged_km = [_ecef_km(*p) for p in merged]
+        piece_km = [_ecef_km(*p) for p in piece]
+        # The nearest points of the two: the piece's nearest the spine where it starts, and
+        # the area's so far nearest that
+        start = spine_km[min(along(p) for p in piece[::max(1, len(piece) // 50)])]
+        j = min(range(len(piece)), key=lambda k: math.dist(piece_km[k], start))
+        i = min(range(len(merged)), key=lambda k: math.dist(merged_km[k], piece_km[j]))
+        a, b = along(merged[i]), along(piece[j])
+        bridge = list(spine[a + 1:b]) if a + 1 < b else []
+        merged = merged[:i + 1] + bridge + piece[j:] + piece[:j + 1] + bridge[::-1] + merged[i:]
+    return merged
+
+
+def swept_area_lines(elements, cone=UMBRA, tolerance=0.01, spine=None):
+    """The swept area's outline (see swept_area; spine, if given, joining its pieces) as two
+    lines, like a track's limits: from where the shadow first touches the Earth to where it
+    last does, on its left ("north") and on its right ("south") as it goes, each simplified
+    to within tolerance degrees and both including those two points: {"north": [...],
+    "south": [...]}, or None.
+
+    The shadow's outline at the start and end of its window (slivers along the sunrise or
+    sunset line, nothing coming before or after to cover them) are on the area's edge, but
+    can be too thin to trace (see swept_area), cutting their ends off, tens of km long for
+    a small umbra: where they are, the lines reach out to them."""
+    window = shadow_window(elements, cone)
+    loop = window and swept_area(elements, cone, window=window, spine=spine)
+    if not loop or len(loop) < 4:
+        return None
+
+    def sliver(t):  # the shadow's middle, at an instant it's a sliver, and its two ends
+        outline = shadow_outline(elements, t, 24, cone)
+        directions = [_direction(*p) for p in outline]
+        a, b = min(((a, b) for a in range(len(outline)) for b in range(a + 1, len(outline))),
+                   key=lambda ab: _dot(directions[ab[0]], directions[ab[1]]))
+        return _unit(tuple(sum(d[k] for d in directions) for k in range(3))), (outline[a], outline[b])
+
+    directions = [_direction(*p) for p in loop]
+    (first, first_ends), (last, last_ends) = sliver(window[0]), sliver(window[1])
+    i = max(range(len(loop)), key=lambda k: _dot(directions[k], first))
+    j = max(range(len(loop)), key=lambda k: _dot(directions[k], last))
+    if i == j:
+        return None
+    n = len(loop)
+    one = [loop[k % n] for k in range(i, i + (j - i) % n + 1)]  # i to j, one way round
+    other = [loop[k % n] for k in range(i, i - (i - j) % n - 1, -1)]  # and the other
+    # Left of the way from first to last contact is toward their cross product
+    left = _cross(first, last)
+
+    def leftness(line):
+        return _dot(left, _unit(tuple(sum(_direction(*p)[k] for p in line) for k in range(3))))
+
+    north, south = (one, other) if leftness(one) > leftness(other) else (other, one)
+
+    # Out to the slivers' ends, those not traced (further than half a cell from the edge
+    # traced), each on the side it's nearer
+    loop_km = [_ecef_km(*p) for p in loop]
+
+    def traced(p):
+        q = _ecef_km(*p)
+        return min(math.dist(q, v) for v in loop_km) <= SWEPT_CELL_KM / 2
+
+    for at, ends in ((1, first_ends), (-1, last_ends)):
+        near = 1 if at == 1 else -2  # the point after the end the sides share
+        a, b = ends
+        if math.dist(_ecef_km(*a), _ecef_km(*north[near])) > math.dist(_ecef_km(*b), _ecef_km(*north[near])):
+            a, b = b, a
+        for line, end in ((north, a), (south, b)):
+            if not traced(end):
+                line.insert(at if at == 1 else len(line) - 1, end)
+    return {"north": simplify(north, tolerance), "south": simplify(south, tolerance)}
+
+
+# The umbral track's lines, modeled: the outline of everywhere the umbra touches (see
+# swept_area), split into two sides, and the central line. NASA's path tables only cover
+# the times the whole of the umbra is on the Earth, so a track drawn from them stops short
+# of its ends, cut off straight; and at each end, while the umbra hangs off the Earth's edge
+# along the sunrise or sunset line, it reaches tens of km (over 100 at most) past where its
+# limits meet that line, which the outline takes in.
 UMBRAL_TRACK_TOLERANCE = 0.01  # how far simplified lines may stray (degrees; ~1 km)
 UMBRAL_TRACK_STEP_SECONDS = 30  # how often the central line is sampled (then simplified)
-# Where a hybrid eclipse turns from annular to total (or back), its track narrows to nothing,
-# and its limits break off there: pieces of a limit this close (km) are one line
-UMBRAL_TRACK_JOIN_KM = 10
 
 
-def _surface_km(p, q):
-    return math.dist(_ecef_km(*p), _ecef_km(*q))
+def umbra_contacts(elements, utc, p, step_seconds=5, limit_seconds=1200, precision_seconds=0.05):
+    """When the umbra reaches ECEF point p (on the Earth), and when it leaves it, as
+    datetimes: the edges either side of utc, a time p's in the umbra. None for an edge not
+    found within limit_seconds of utc."""
+    def inside(t):
+        return _margin(ShadowSnapshot(elements, t), p) < 0
 
+    def edge(direction):
+        step = datetime.timedelta(seconds=step_seconds * direction)
+        a = utc
+        for _ in range(int(limit_seconds / step_seconds)):
+            b = a + step
+            if not inside(b):
+                while abs((b - a).total_seconds()) > precision_seconds:
+                    m = a + (b - a) / 2
+                    if inside(m):
+                        a = m
+                    else:
+                        b = m
+                return a + (b - a) / 2
+            a = b
+        return None
 
-def _joined(lines):
-    """A limit's lines, consecutive ones that meet (see UMBRAL_TRACK_JOIN_KM) joined"""
-    joined = []
-    for line in lines:
-        if joined and _surface_km(joined[-1][-1], line[0]) <= UMBRAL_TRACK_JOIN_KM:
-            joined[-1] = joined[-1] + line
-        else:
-            joined.append(list(line))
-    return joined
+    return edge(-1), edge(1)
 
 
 def umbral_track_lines(elements, tolerance=UMBRAL_TRACK_TOLERANCE):
-    """The umbral (or antumbral) track's northern limit, central line and southern limit,
-    from the model, each a list of (lon, lat) in time order, simplified to within tolerance
-    degrees: {"north": [...], "central": [...], "south": [...]}, or None where the model
-    doesn't give one whole track (a limit missing or broken, as where the umbra covers a
-    pole, or no central line), for the track to keep NASA's lines. (A hybrid eclipse's
-    limits meet where it turns between annular and total: there they're joined.)
+    """The umbral (or antumbral) track's lines, from the model, each a list of (lon, lat),
+    simplified to within tolerance degrees: {"north": [...], "central": [...], "south":
+    [...], "start": [], "end": []}, or None if the umbra misses the Earth.
 
-    At each end, the three lines end on the sunrise (or sunset) line, the central one between
-    the others, so north, the central line's end, south (back), and the central line's start
-    outline the whole track."""
-    limits = {side: _joined(lines) for side, lines in shadow_limits(elements, UMBRA).items()}
+    North and south are the two sides of the outline of everywhere the umbra touches (see
+    swept_area_lines), on its left and right as it goes, from where it first touches the
+    Earth to where it last does, so they meet at their ends, outlining the whole track
+    together (start and end, points between their ends, are empty). Where the umbra is
+    wholly on the Earth, they're its limits. The central line is where the shadow's axis
+    meets the Earth, in time order: empty if it never does (a non-central eclipse). Its
+    points before simplifying are also given with their times, as "axis": a list of (utc,
+    lon, lat, enter, leave), every UMBRAL_TRACK_STEP_SECONDS or less (empty with it), for
+    finding when the shadow's centred on any point along it (utc), and when the umbra
+    reaches it and leaves it (enter and leave: datetimes, or None where not found; see
+    umbra_contacts())."""
     window = shadow_window(elements, UMBRA)
-    interval = window and _interval(lambda t: axis_point(elements, t) is not None, *window)
-    if interval is None or len(limits["north"]) != 1 or len(limits["south"]) != 1:
+    if window is None:
         return None
-    start, end = interval
-    n = max(2, math.ceil((end - start).total_seconds() / UMBRAL_TRACK_STEP_SECONDS))
-    central = [p for p in (axis_point(elements, start + (end - start) * i / n) for i in range(n + 1)) if p]
-    north, south = limits["north"][0], limits["south"][0]
+    interval = _interval(lambda t: axis_point(elements, t) is not None, *window)
+    axis = []
+    if interval is not None:
+        start, end = interval
+        n = max(2, math.ceil((end - start).total_seconds() / UMBRAL_TRACK_STEP_SECONDS))
+        times = [start + (end - start) * i / n for i in range(n + 1)]
+        for t in times:
+            p = ShadowSnapshot(elements, t).axis_point()
+            if p is not None:
+                axis.append((t, *ecef_to_geodetic(p), *umbra_contacts(elements, t, p)))
+    central = [(lon, lat) for _t, lon, lat, *_contacts in axis]
+    # The central line is in the area the umbra sweeps (the axis is in the umbra), so it
+    # joins the area's pieces where it narrows to nothing, as a hybrid eclipse's does
+    swept = swept_area_lines(elements, UMBRA, tolerance, spine=central)
+    if swept is None:
+        return None
     if len(central) < 2:
-        return None
-    # The central line ends between the limits' ends (as nearly as a cap's curve allows)
-    for i in (0, -1):
-        across = _surface_km(north[i], south[i])
-        if _surface_km(north[i], central[i]) + _surface_km(central[i], south[i]) > 2 * across + 100:
-            return None
-    return {side: simplify(line, tolerance) for side, line in
-            (("north", north), ("central", central), ("south", south))}
+        central = axis = []
+    return {"north": swept["north"], "central": simplify(central, tolerance) if central else [],
+            "south": swept["south"], "start": [], "end": [], "axis": axis}
 
 
 # The penumbral track's lines: the limits of every PENUMBRAL_TRACK_STEP of eclipse magnitude
@@ -942,6 +1335,23 @@ def _penumbral_limits(elements, percent):
     return shadow_limits(elements, Cone(percent / 100))
 
 
+def _penumbral_area(elements, percent, tolerance):
+    return swept_area_lines(elements, Cone(percent / 100), tolerance)
+
+
+# The levels the site shows the penumbral track's bands at (every 5%, 10% or 20% of
+# magnitude: PENUMBRAL_LEVELS in ../src/lib/globe.js). At each, the innermost band, from the
+# innermost line on, is the area between its northern and southern limits, but where that
+# magnitude's limits aren't one of each, the area it sweeps (see penumbral_track_czml).
+PENUMBRAL_BAND_LEVELS = (5, 10, 20)
+
+
+def penumbral_area_magnitudes(percents, levels=PENUMBRAL_BAND_LEVELS):
+    """The magnitudes (percent) of the innermost lines at each of the site's levels"""
+    return sorted({max(p for p in percents if p % level == 0) for level in levels
+                   if any(p % level == 0 for p in percents)})
+
+
 def penumbral_track_czml(iso, elements, step=PENUMBRAL_TRACK_STEP, rgba=PENUMBRAL_TRACK_LIMIT_RGBA,
                          tolerance=PENUMBRAL_TRACK_TOLERANCE):
     """The penumbral track as a CZML document (a list of packets; no clock), or None if it has
@@ -954,11 +1364,38 @@ def penumbral_track_czml(iso, elements, step=PENUMBRAL_TRACK_STEP, rgba=PENUMBRA
     Each line's properties give its magnitude (percent) and stepKm, how far apart the lines
     are (on the fundamental plane, so at least that far on the ground), for the site to
     choose how many to show at a given camera distance.
+
+    The site's innermost band at each level (see PENUMBRAL_BAND_LEVELS) is the area between
+    the innermost line's limits, but where those aren't one northern and one southern line
+    (one missing, as where the penumbra covers a pole or runs along the sunrise or sunset
+    line, or broken), the document has instead the area that magnitude sweeps (see
+    swept_area_lines), outlined by its two sides: a packet with id
+    penumbral_track_m<percent>_area_<iso>, with no graphics, whose properties give its
+    magnitude and stepKm, and area: {"north": [...], "south": [...]}, each in
+    cartographicDegrees, running the same way and meeting at their ends.
     """
     step_km = penumbral_step_km(elements, step)
     packets = [{"id": "document", "version": CZML_VERSION, "name": "EclipseTracks.org %s penumbral track" % iso}]
     percents = penumbral_magnitudes(elements, step)
-    for percent, limits in zip(percents, _map_magnitudes(_penumbral_limits, elements, percents)):
+    all_limits = _map_magnitudes(_penumbral_limits, elements, percents)
+    unbounded = [percent for percent, limits in zip(percents, all_limits)
+                 if percent in penumbral_area_magnitudes(percents)
+                 and not (len(limits["north"]) == 1 and len(limits["south"]) == 1)]
+    areas = _map_magnitudes(_penumbral_area, elements, unbounded, tolerance) if unbounded else []
+    for percent, area in zip(unbounded, areas):
+        if area is None:
+            continue
+        packets.append({
+            "id": "penumbral_track_m%02d_area_%s" % (percent, iso),
+            "name": "Eclipse magnitude %d%% or more" % percent,
+            "properties": {
+                "magnitude": percent,
+                "stepKm": step_km,
+                "area": {side: [v for lon, lat in area[side] for v in (round(lon, 4), round(lat, 4), 0.0)]
+                         for side in ("north", "south")},
+            },
+        })
+    for percent, limits in zip(percents, all_limits):
         for side in ("north", "south"):
             for n, line in enumerate(limits[side]):
                 degrees = []

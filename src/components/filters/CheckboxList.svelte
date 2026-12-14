@@ -9,7 +9,7 @@
 <div class="relative">
     {#if chosen.size}
         <button type="button" onclick={() => chosen.clear()}
-                class="absolute top-0 right-0 border border-surface-800 px-2 py-1 text-sm text-surface-200
+                class="hover-accent absolute top-0 right-0 border border-surface-800 px-2 py-1 text-sm text-surface-200
                        hover:bg-surface-900">Clear All</button>
     {/if}
     <ul class="space-y-1">

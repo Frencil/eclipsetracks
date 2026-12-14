@@ -1,7 +1,7 @@
 import json
 import unittest
 from unittest import mock
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from eclipsescraper import EclipseTrack, main
@@ -162,7 +162,8 @@ Universal  Northern Limit      Southern Limit       Central Line     Diam.  Sun 
     def test_czml_with_lines(self):
         track = EclipseTrack(date(2027, 2, 6))
         track.loadFromRawHTML(read_fixture('SE2027Feb06Apath.html'))
-        lines = {'north': [(0, 1), (10, 1)], 'central': [(-1, 0), (11, 0)], 'south': [(0, -1), (10, -1)]}
+        lines = {'north': [(0, 1), (10, 1)], 'central': [(-1, 0), (11, 0)], 'south': [(0, -1), (10, -1)],
+                 'start': [(-1, 0)], 'end': [(11, 0)]}
         packets = {p['id']: p for p in json.loads(track.czml(lines=lines).dumps())}
         self.assertEqual(packets['track_central_line_2027-02-06']['polyline']['positions']['cartographicDegrees'],
                          [-1, 0, 0, 11, 0, 0])
@@ -170,6 +171,46 @@ Universal  Northern Limit      Southern Limit       Central Line     Diam.  Sun 
                          [0, 1, 0, 10, 1, 0, 11, 0, 0, 10, -1, 0, 0, -1, 0, -1, 0, 0])
         # The Moon's apparent diameter over the Sun's along the track, least and greatest
         self.assertEqual(packets['track_properties_2027-02-06']['properties'], {'diameterRatio': [0.914, 0.928]})
+
+    # Where the limits meet at their ends (outlining the area the umbra sweeps), the outline
+    # doesn't repeat those points; and with no central line (a non-central eclipse) there's
+    # no central line packet
+    def test_czml_with_swept_lines(self):
+        track = EclipseTrack(date(2027, 2, 6))
+        track.loadFromRawHTML(read_fixture('SE2027Feb06Apath.html'))
+        lines = {'north': [(0, 0), (5, 1), (10, 0)], 'central': [], 'south': [(0, 0), (5, -1), (10, 0)],
+                 'start': [], 'end': []}
+        packets = {p['id']: p for p in json.loads(track.czml(lines=lines).dumps())}
+        self.assertNotIn('track_central_line_2027-02-06', packets)
+        self.assertEqual(packets['track_length_fill_2027-02-06']['polygon']['positions']['cartographicDegrees'],
+                         [0, 0, 0, 5, 1, 0, 10, 0, 0, 5, -1, 0])
+
+    def test_czml_with_axis(self):
+        # The central line's points with their times go on its packet, as seconds after the first
+        track = EclipseTrack(date(2027, 2, 6))
+        track.loadFromRawHTML(read_fixture('SE2027Feb06Apath.html'))
+        t0 = datetime(2027, 2, 6, 14, 0, 0, 250000)
+        lines = {'north': [(0, 1), (10, 1)], 'central': [(0, 0), (10, 0)], 'south': [(0, -1), (10, -1)],
+                 'start': [], 'end': [],
+                 'axis': [(t0, 0, 0), (t0 + timedelta(seconds=30), 5.123456, 0.5), (t0 + timedelta(seconds=60), 10, 0)]}
+        packets = {p['id']: p for p in json.loads(track.czml(lines=lines).dumps())}
+        self.assertEqual(packets['track_central_line_2027-02-06']['properties']['axis'],
+                         {'epoch': '2027-02-06T14:00:00.250Z', 'samples': [0, 0, 0, 30, 5.1235, 0.5, 60, 10, 0]})
+        self.assertNotIn('properties', packets['track_north_line_2027-02-06'])
+
+    def test_czml_with_axis_contacts(self):
+        # With when the umbra reaches and leaves each point: seconds before and after it's centred
+        track = EclipseTrack(date(2027, 2, 6))
+        track.loadFromRawHTML(read_fixture('SE2027Feb06Apath.html'))
+        t0 = datetime(2027, 2, 6, 14, 0, 0)
+        s = lambda seconds: t0 + timedelta(seconds=seconds)
+        lines = {'north': [(0, 1), (10, 1)], 'central': [(0, 0), (10, 0)], 'south': [(0, -1), (10, -1)],
+                 'start': [], 'end': [],
+                 'axis': [(t0, 0, 0, s(-100.04), s(101)), (s(30), 10, 0, None, s(130.5))]}
+        packets = {p['id']: p for p in json.loads(track.czml(lines=lines).dumps())}
+        axis = packets['track_central_line_2027-02-06']['properties']['axis']
+        self.assertEqual(axis['samples'], [0, 0, 0, 30, 10, 0])
+        self.assertEqual(axis['contacts'], [100.0, 101, None, 100.5])
 
 
 class CommandLineTestCase(unittest.TestCase):

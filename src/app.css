@@ -9,6 +9,23 @@
 @import '@skeletonlabs/skeleton-svelte';
 @import './theme.css';
 
+/* A plain button's (one not otherwise coloured) hover and press: its text and icons in the
+   theme's colour, steadily (not dimmed, as Skeleton's icon buttons' are on hovering) */
+@utility hover-accent {
+    &:not(:disabled):is(:hover, :active) {
+        color: var(--color-warning-500);
+        filter: none !important;
+    }
+}
+
+/* A coloured button's hover: lighter, as the plain ones' backgrounds are, rather than
+   dimmed, as Skeleton's icon buttons are (see hover-accent) */
+@utility no-dim {
+    &:not(:disabled):is(:hover, :active) {
+        filter: none !important;
+    }
+}
+
 /* The site is always dark: `dark` on <html> (index.html) turns on Tailwind's dark variant,
    which Skeleton uses to set color-scheme and so its light-dark() colors */
 @custom-variant dark (&:where(.dark, .dark *));
@@ -51,6 +68,33 @@
     text-align: right;
 }
 
+/* The credits in a row, the Cesium ion logo last (at the right), after any text credits and
+   the "Data attribution" link, which fit the corner better that way round */
+.cesium-viewer .cesium-widget-credits {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+}
+.cesium-viewer .cesium-widget-credits > .cesium-credit-logoContainer {
+    order: 1;
+    margin-left: 6px;
+}
+/* The text credits and the link a little lower, on the logo's lettering's baseline */
+.cesium-viewer .cesium-widget-credits > .cesium-credit-textContainer,
+.cesium-viewer .cesium-widget-credits > .cesium-credit-expand-link {
+    position: relative;
+    top: 3px;
+}
+
+/* Of the credits, the Cesium ion Community plan's "Upgrade for commercial use." link (to
+   Cesium's pricing) is left out: EclipseTracks is a free, ad-free, open source personal
+   project, and never commercial. The Cesium ion logo and the data attribution stay, as
+   Cesium's terms ask, along with any other credit. (Cesium sets its credits' display
+   inline.) */
+.cesium-viewer .cesium-credit-wrapper:has(> a[href^="https://cesium.com/pricing"]) {
+    display: none !important;
+}
+
 /* Cesium's fullscreen button, in the corner, as tall as the clock's timeline beside it
    (App sets --clock-bar) and styled to match it */
 .cesium-viewer .cesium-viewer-fullscreenContainer {
@@ -66,9 +110,264 @@
     fill: var(--color-surface-200);
     box-shadow: none;
 }
-.cesium-viewer .cesium-button.cesium-fullscreenButton:hover {
+.cesium-viewer .cesium-button.cesium-fullscreenButton:is(:hover, :active) {
     background: var(--color-surface-800);
-    color: var(--color-surface-50);
-    fill: var(--color-surface-50);
+    color: var(--color-warning-500);
+    fill: var(--color-warning-500);
     box-shadow: none;
+}
+
+/* Cesium's toolbar (search, home, scene mode, base layer and navigation help): one group of
+   buttons styled like ours (e.g. the side panel's collapse button: 40px, dark, lighter on
+   hover), hanging from the globe's top right corner with no border there (so, in the
+   vertical layout, from the panel's tabs), its buttons divided by borders, with our
+   icons (see lib/toolbar.js) in place of Cesium's, led by our own search (see
+   SearchBox.svelte). Its scene mode drop down, base layer picker and navigation help keep
+   working as Cesium made them, in our colours and type (the site's, rather than Cesium's
+   sans-serif, throughout the viewer). */
+.cesium-viewer {
+    font-family: inherit;
+}
+.cesium-viewer .cesium-viewer-toolbar {
+    top: 0;
+    right: 0;
+    display: flex;
+    align-items: flex-start;
+    gap: 0;
+}
+.cesium-viewer .cesium-viewer-toolbar .cesium-sceneModePicker-wrapper {
+    margin: 0;
+}
+.cesium-viewer .cesium-viewer-toolbar .cesium-button.cesium-toolbar-button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    margin: 0;
+    border: 0;
+    border-left: 1px solid var(--color-surface-800);
+    border-bottom: 1px solid var(--color-surface-800);
+    border-radius: 0;
+    background: var(--color-surface-950);
+    color: var(--color-surface-200);
+    box-shadow: none;
+}
+.cesium-viewer .cesium-viewer-toolbar .cesium-button.cesium-toolbar-button:is(:hover, :focus-visible) {
+    background: var(--color-surface-800);
+    color: var(--color-warning-500);
+    border-color: var(--color-surface-800);
+    box-shadow: none;
+}
+.cesium-viewer .cesium-viewer-toolbar .cesium-button.cesium-toolbar-button:focus:not(:focus-visible) {
+    border-color: var(--color-surface-800);
+}
+.cesium-viewer .cesium-viewer-toolbar .cesium-button.cesium-toolbar-button:active {
+    background: var(--color-surface-700);
+    color: var(--color-warning-500);
+    box-shadow: none;
+}
+/* Cesium's icons give way to ours */
+.cesium-viewer .cesium-viewer-toolbar :is(.cesium-svgPath-svg, .cesium-baseLayerPicker-selected) {
+    display: none !important;
+}
+.cesium-viewer .cesium-viewer-toolbar .et-toolbar-icon {
+    flex-shrink: 0;
+}
+
+/* The scene mode picker: its button shows the current mode's icon (Cesium's slide from one
+   to the next), and its drop down's buttons hang below it, bordered all round but the top.
+   (The wrapper is marked a toolbar button too, but only holds them: it takes their size.) */
+.cesium-viewer .cesium-viewer-toolbar .cesium-sceneModePicker-wrapper {
+    display: flex;
+    flex-direction: column;
+    width: auto;
+    height: auto;
+}
+.cesium-viewer .cesium-sceneModePicker-wrapper .cesium-toolbar-button {
+    flex-shrink: 0;
+}
+.cesium-viewer .cesium-viewer-toolbar .cesium-sceneModePicker-wrapper .cesium-sceneModePicker-dropDown-icon {
+    border-right: 1px solid var(--color-surface-800);
+}
+.cesium-viewer .cesium-sceneModePicker-wrapper .cesium-sceneModePicker-selected {
+    background: var(--color-surface-800);
+    box-shadow: none;
+}
+.cesium-viewer .cesium-sceneModePicker-wrapper .cesium-sceneModePicker-none {
+    display: none !important;
+}
+.cesium-viewer .cesium-sceneModePicker-button3D .et-toolbar-icon:not(.et-toolbar-mode-3D),
+.cesium-viewer .cesium-sceneModePicker-button2D .et-toolbar-icon:not(.et-toolbar-mode-2D),
+.cesium-viewer .cesium-sceneModePicker-buttonColumbusView .et-toolbar-icon:not(.et-toolbar-mode-ColumbusView) {
+    display: none;
+}
+
+/* A button's icon is in the theme's colour while it's hovered or pressed (see above), and,
+   for those that open something (all but home), while what it opens is open: the scene
+   modes, the imagery or the navigation help (and the search box: see SearchBox). (Cesium
+   keeps only one of its drop downs open at a time, and the search box closes as any of
+   them opens.) */
+.cesium-viewer .cesium-viewer-toolbar .cesium-button.cesium-sceneModePicker-selected,
+.cesium-viewer .cesium-viewer-toolbar .cesium-button.cesium-toolbar-button:has(+ .cesium-baseLayerPicker-dropDown-visible),
+.cesium-viewer .cesium-navigationHelpButton-wrapper:has(.cesium-navigation-help-visible) .cesium-button.cesium-toolbar-button {
+    color: var(--color-warning-500);
+}
+
+/* The drop down panels (the base layer picker's and the navigation help): squared off like
+   the buttons, hung from under the group, against the globe's right edge (only their
+   bottom left corner rounded, like the group's), and fading in and out in place. In the
+   panel's colours and type, with our scroll bars. */
+.cesium-viewer .cesium-viewer-toolbar :is(.cesium-baseLayerPicker-dropDown, .cesium-navigation-help) {
+    top: 39px;
+    right: 0;
+    margin-top: 0;
+    border: 1px solid var(--color-surface-800);
+    border-right: 0;
+    border-radius: 0 0 0 var(--radius-base);
+    background-color: var(--color-surface-950);
+    box-shadow: none;
+    font-family: inherit;
+    scrollbar-color: var(--color-surface-700) transparent;
+    transform: none;
+    transition: visibility 0s 0.15s, opacity 0.15s ease-in;
+}
+/* The base layer picker's, at most as tall as reaches PANEL_MARGIN (12px) above the credits'
+   Cesium ion logo (28px tall), in place of Cesium's own limit (set inline, the viewer's
+   height less 125px), which doesn't allow for the clock's controls below them. App sets
+   --globe-height and --credits-bottom. */
+.cesium-viewer .cesium-viewer-toolbar .cesium-baseLayerPicker-dropDown {
+    box-sizing: border-box;
+    max-height: calc(var(--globe-height, 100vh) - 39px - var(--credits-bottom, 0px) - 28px - 12px) !important;
+}
+.cesium-viewer .cesium-viewer-toolbar :is(.cesium-baseLayerPicker-dropDown-visible, .cesium-navigation-help-visible) {
+    transform: none;
+    transition: opacity 0.15s ease-out;
+}
+/* The navigation help's opacity, which Cesium leaves alone (it scales it instead) */
+.cesium-viewer .cesium-viewer-toolbar .cesium-navigation-help {
+    opacity: 0;
+}
+.cesium-viewer .cesium-viewer-toolbar .cesium-navigation-help-visible {
+    opacity: 1;
+}
+
+/* The base layer picker's: each section's title (Imagery), and each category's (Cesium
+   ion), followed by its imagery's thumbnails as Cesium has them */
+.cesium-viewer .cesium-baseLayerPicker-dropDown {
+    width: 312px;
+    padding: 12px 12px 4px;
+}
+.cesium-viewer .cesium-baseLayerPicker-sectionTitle {
+    margin: 0 0 8px;
+    color: var(--color-surface-100);
+    font-family: inherit;
+    font-size: 1rem;
+    font-weight: 700;
+}
+.cesium-viewer .cesium-baseLayerPicker-categoryTitle {
+    margin-bottom: 6px;
+    color: var(--color-surface-400);
+    font-size: 0.8125rem;
+    font-weight: 600;
+}
+.cesium-viewer .cesium-baseLayerPicker-choices {
+    margin: 0 -4px 8px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+}
+.cesium-viewer .cesium-baseLayerPicker-item {
+    margin: 0 4px 10px;
+}
+.cesium-viewer .cesium-baseLayerPicker-itemLabel {
+    margin-top: 3px;
+    color: var(--color-surface-300);
+    font-family: inherit;
+    font-size: 0.6875rem;
+    line-height: 1.2;
+}
+.cesium-viewer .cesium-baseLayerPicker-item:hover .cesium-baseLayerPicker-itemLabel,
+.cesium-viewer .cesium-baseLayerPicker-item:focus .cesium-baseLayerPicker-itemLabel {
+    color: var(--color-surface-50);
+    text-decoration: none;
+}
+.cesium-viewer .cesium-baseLayerPicker-itemIcon {
+    border: 1px solid var(--color-surface-700);
+    border-radius: var(--radius-base);
+}
+.cesium-viewer .cesium-baseLayerPicker-item:hover .cesium-baseLayerPicker-itemIcon {
+    border-color: var(--color-surface-300);
+    box-shadow: none;
+}
+.cesium-viewer .cesium-baseLayerPicker-selectedItem .cesium-baseLayerPicker-itemLabel {
+    color: var(--color-warning-300);
+}
+.cesium-viewer .cesium-baseLayerPicker-selectedItem .cesium-baseLayerPicker-itemIcon {
+    border: 2px solid var(--color-warning-500);
+}
+
+/* The navigation help's: its tabs (mouse, touch) like the side panel's, then each control's
+   picture beside its colour coded name and how to do it, as Cesium has them, with room
+   around them */
+.cesium-viewer .cesium-navigation-help {
+    width: 290px;
+    overflow: hidden;
+}
+.cesium-viewer .cesium-navigation-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: 0;
+    color: var(--color-surface-200);
+    font-family: inherit;
+    font-size: 0.875rem;
+}
+.cesium-viewer .cesium-navigation-button-icon {
+    padding: 0;
+}
+.cesium-viewer .cesium-navigation-button-right {
+    border-left: 1px solid var(--color-surface-800);
+}
+.cesium-viewer .cesium-navigation-button-selected {
+    background-color: var(--color-surface-900);
+    color: var(--color-warning-300);
+}
+.cesium-viewer .cesium-navigation-button-unselected {
+    background-color: var(--color-surface-950);
+}
+.cesium-viewer .cesium-navigation-button-unselected:hover {
+    background-color: var(--color-surface-900);
+}
+.cesium-viewer .cesium-navigation-help-instructions {
+    padding: 10px 16px 12px 12px;
+    border: 0;
+    border-top: 1px solid var(--color-surface-800);
+    border-radius: 0;
+    background-color: var(--color-surface-950);
+    font-size: 0.875rem;
+    line-height: 1.35;
+}
+.cesium-viewer .cesium-navigation-help-instructions table {
+    border-collapse: separate;
+    border-spacing: 0 10px;
+    margin: -10px 0;
+}
+.cesium-viewer .cesium-navigation-help-instructions td {
+    padding: 0;
+    vertical-align: middle;
+}
+.cesium-viewer .cesium-navigation-help-instructions td:first-child {
+    width: 48px;
+    padding-right: 12px;
+}
+.cesium-viewer .cesium-navigation-help-instructions td img {
+    display: block;
+}
+.cesium-viewer .cesium-navigation-help-details {
+    color: var(--color-surface-300);
 }

@@ -4,8 +4,8 @@
     // collapsed. How depends on the layout (see lib/layout.svelte.js):
     //
     // - Beside the globe: a column at the left, 20rem wide, that slides off-screen to
-    //   collapse, by its own button hanging off its top right corner, which takes the button
-    //   to the screen's left edge.
+    //   collapse, by its own button hanging off its top right corner (the globe's top left),
+    //   which takes the button to the screen's left edge.
     // - Vertical: the header spans the top of the screen and the footer its bottom, and
     //   neither moves. The page between them unrolls down from under the header to expand,
     //   over the globe. The tabs in the header expand and collapse it (see PageTabs).
@@ -57,13 +57,14 @@
             {@render footer?.()}
         </div>
 
-        <!-- The button hangs outside the column, over the globe. Its left border lies over
-             the column's right border, continuing it past the title's banner. -->
+        <!-- The button hangs outside the column, over the globe, in its top left corner,
+             atop the range column (as wide), with no left border: the panel's
+             right border is beside it. -->
         <button type="button" onclick={() => (expanded = !expanded)}
                 aria-controls="side-panel-content" aria-expanded={expanded}
                 aria-label={expanded ? 'Collapse panel' : 'Expand panel'}
                 title={expanded ? 'Collapse panel' : 'Expand panel'}
-                class="btn-icon absolute top-3 left-full size-10 rounded-l-none border border-surface-800
+                class="btn-icon hover-accent absolute top-0 left-full size-10 rounded-none border-r border-b border-surface-800
                        bg-surface-950 text-surface-200 hover:bg-surface-800">
             {#if expanded}<PanelLeftClose size={20} />{:else}<PanelLeftOpen size={20} />{/if}
         </button>

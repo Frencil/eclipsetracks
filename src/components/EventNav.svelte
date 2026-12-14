@@ -23,7 +23,7 @@
     {#each sides as { event, label, direction } (direction)}
         <button type="button" disabled={!event} onclick={() => eclipses.select(event.iso)}
                 aria-label={event ? `${label} event: ${event.date_string}, ${event.type}` : `No ${label.toLowerCase()} event`}
-                class="flex flex-col items-center justify-start gap-1 pt-3 text-surface-200 {layout.vertical ? 'pb-3' : 'h-36'}
+                class="hover-accent flex flex-col items-center justify-start gap-1 pt-2 text-surface-200 {layout.vertical ? 'pb-2' : 'h-[134px]'}
                        enabled:hover:bg-surface-900 disabled:opacity-40
                        {direction === 'next' ? 'border-l border-surface-800' : ''}">
             <span class="flex items-center gap-1.5 text-sm font-semibold">

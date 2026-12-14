@@ -4,9 +4,10 @@
 import { GlobeFade } from './globe_fade.js';
 import { ManyTracks } from './many_tracks.js';
 import { PenumbralTrack } from './penumbral_track.js';
+import { decorateToolbar } from './toolbar.js';
 import { UmbralTrack } from './umbral_track.js';
 import { MovingAreas } from './moving_areas.js';
-import { clockState } from './clock.svelte.js';
+import { clockState, crossingSeconds, globeWindowHandles, MIN_WINDOW, nowHandle, onNowHandleChange, setNowHandle } from './clock.svelte.js';
 import { layerLoading } from './layers.svelte.js';
 import { decodeSampledPolygon, expandSampledPolygon } from './sampled_polygon.js';
 import { bandHierarchy as band } from './shadow_band.js';
@@ -103,6 +104,7 @@ const layers = {
 // ones before it, and every part of each can be pointed at where it shows.
 const LAYER_ORDER = ['penumbralTrack', 'penumbralShadow', 'umbralTrack', 'umbralShadow'];
 const groundLayers = {}; // layer name => its primitive collection
+let windowMarks = null; // the collection over them all for the umbral track's window marks
 
 // The shadow layers an event may have (compact sampled polygons: see sampled_polygon.js)
 const SHADOW_LAYERS = [
@@ -173,8 +175,13 @@ export function createGlobe(container, { fullscreenElement = container } = {}) {
         // and clicking a track in 'tracks' mode opens its event
         infoBox: false,
         selectionIndicator: false,
-        // The event's clock has controls of the page's own instead (see clock.svelte.js)
+        // The event's clock has controls of the page's own instead (see clock.svelte.js), and
+        // the toolbar a place search of ours (see toolbar.js)
         animation: false,
+        geocoder: false,
+        // The event's clock is set from its track's document by hand (see showEvent()), and
+        // then narrowed to a window (see setClockWindow()): no data source resets it
+        automaticallyTrackDataSourceClocks: false,
         timeline: false,
         fullscreenElement,
     });
@@ -183,6 +190,8 @@ export function createGlobe(container, { fullscreenElement = container } = {}) {
     viewer.screenSpaceEventHandler.setInputAction(onEventClick, Cesium.ScreenSpaceEventType.LEFT_CLICK);
     viewer.screenSpaceEventHandler.removeInputAction(Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
     viewer.terrainProvider = flatTerrain;
+    // Our place search and icons in Cesium's toolbar (see toolbar.js)
+    const undecorateToolbar = decorateToolbar(viewer);
 
     // A new viewer has nothing loaded, whatever an earlier one had (development's hot
     // updates can replace the viewer)
@@ -216,6 +225,8 @@ export function createGlobe(container, { fullscreenElement = container } = {}) {
     // The event's layers' collections, in order (see LAYER_ORDER)
     const eventGround = viewer.scene.groundPrimitives.add(new Cesium.PrimitiveCollection());
     for (const name of LAYER_ORDER) { groundLayers[name] = eventGround.add(new Cesium.PrimitiveCollection()); }
+    // Over them all, the umbral track's marks of the clock's window (see umbral_track.js)
+    windowMarks = eventGround.add(new Cesium.PrimitiveCollection());
 
     // Update the hash on any complete move of the camera
     viewer.camera.moveEnd.addEventListener(onMoveEnd);
@@ -229,12 +240,24 @@ export function createGlobe(container, { fullscreenElement = container } = {}) {
     lastSelectedPosition = null;
     viewer.scene.postRender.addEventListener(updatePenumbralLevel);
     viewer.scene.postRender.addEventListener(updateSelectedPosition);
+    viewer.scene.postRender.addEventListener(repickParked);
+    mousePosition = null;
     eventClockSet = false;
     viewer.clock.onTick.addEventListener(syncClockState);
 
     trackInput = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
     trackInput.setInputAction(onMouseMove, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
-    viewer.canvas.addEventListener('mouseleave', onMouseLeave);
+    trackInput.setInputAction(onGlobePress, Cesium.ScreenSpaceEventType.LEFT_DOWN);
+    trackInput.setInputAction(endGlobeDrag, Cesium.ScreenSpaceEventType.LEFT_UP);
+    hoveredWindowHandle = null;
+    windowHandleDrag = null;
+    shadowDrag = null;
+    overGlobe = false;
+    viewer.canvas.addEventListener('pointerenter', onPointerEnter);
+    shadowLit = false;
+    umbralShadowEntities = [];
+    const removeNowHandleListener = onNowHandleChange(updateShadowLit);
+    viewer.canvas.addEventListener('pointerleave', onMouseLeave);
     grabbing = false;
     viewer.canvas.addEventListener('pointerdown', onGrab);
     window.addEventListener('pointerup', onRelease);
@@ -242,9 +265,12 @@ export function createGlobe(container, { fullscreenElement = container } = {}) {
     updateCursor();
 
     return () => {
+        undecorateToolbar();
+        removeNowHandleListener();
         trackInput.destroy();
         trackInput = null;
-        viewer.canvas.removeEventListener('mouseleave', onMouseLeave);
+        viewer.canvas.removeEventListener('pointerenter', onPointerEnter);
+        viewer.canvas.removeEventListener('pointerleave', onMouseLeave);
         window.removeEventListener('pointerup', onRelease);
         window.removeEventListener('pointercancel', onRelease);
         hoveredIso = null;
@@ -294,8 +320,12 @@ export function viewHash() {
 function clearEvent() {
     viewer.camera.cancelFlight();
     eventClockSet = false;
+    endGlobeDrag();
+    setHoveredWindowHandle(null);
     setHoveredFeature(null);
     setSelectedFeature(null);
+    shadowLit = false;
+    umbralShadowEntities = [];
     penumbra = null;
     pendingSetUp = null;
     eventLoads.clear();
@@ -349,10 +379,15 @@ function syncClockState() {
     clockState.shown = mode === 'event' && eventClockSet;
     if (!clockState.shown) { return; }
     clockState.playing = clockRunning();
+    clockState.speed = clockSpeed;
+    clockState.realTime = clockRealTime;
     clockState.multiplier = clock.multiplier;
-    clockState.start = Cesium.JulianDate.toDate(clock.startTime).getTime();
-    clockState.stop = Cesium.JulianDate.toDate(clock.stopTime).getTime();
-    clockState.current = Cesium.JulianDate.toDate(clock.currentTime).getTime();
+    clockState.eventStart = eventSpan.start;
+    clockState.eventEnd = eventSpan.end;
+    clockState.windowStart = Cesium.JulianDate.toDate(clock.startTime).getTime();
+    clockState.windowEnd = Cesium.JulianDate.toDate(clock.stopTime).getTime();
+    clockState.now = Cesium.JulianDate.toDate(clock.currentTime).getTime();
+    layers.umbralTrack.drawn?.setWindow(clockState.windowStart, clockState.windowEnd);
 }
 
 // Run or stop the event's clock. While something pauses it (see pauseClock()), it only
@@ -371,21 +406,119 @@ export function setClockPlaying(playing) {
     syncClockState();
 }
 
-// Set the event's clock's speed (a multiple of real time: see SPEEDS in clock.svelte.js)
-export function setClockMultiplier(multiplier) {
-    if (!viewer || !(multiplier > 0)) { return; }
-    viewer.clock.multiplier = multiplier;
+// The event's whole span (milliseconds since the epoch), set from its document. The clock's
+// own start and stop (Cesium's names) are the window's start and end: the part of it the clock plays through, over and over (Cesium's
+// LOOP_STOP range), and the timeline shows.
+let eventSpan = { start: 0, end: 0 };
+
+// The clock's speed (one of SPEEDS in clock.svelte.js: how fast the playhead crosses the
+// timeline, whatever the window), and the timeline's width (pixels), which together with the
+// window's length make the clock's multiple of real time (see crossingSeconds())
+let clockSpeed = 1;
+let clockRealTime = false; // or, instead, real time (multiplier 1)
+let timelineWidth = 0;
+function applyClockRate() {
+    if (!viewer) { return; }
+    const clock = viewer.clock;
+    if (clockRealTime) {
+        clock.multiplier = 1;
+        return;
+    }
+    const windowSeconds = Cesium.JulianDate.secondsDifference(clock.stopTime, clock.startTime);
+    if (windowSeconds > 0) { clock.multiplier = windowSeconds / crossingSeconds(clockSpeed, timelineWidth); }
+}
+
+// Set the event's clock's speed (see above)
+export function setClockSpeed(speed) {
+    if (!viewer || !(speed > 0)) { return; }
+    clockSpeed = speed;
+    applyClockRate();
     syncClockState();
 }
 
-// Move the event's clock to a time (milliseconds since the epoch), within its span
-export function setClockTime(time) {
+// Run the event's clock at real time, or (`false`) at its speed again
+export function setClockRealTime(realTime) {
+    if (!viewer) { return; }
+    clockRealTime = realTime;
+    applyClockRate();
+    syncClockState();
+}
+
+// The timeline's width, in pixels, as it changes (see ClockControls)
+export function setClockTimelineWidth(width) {
+    if (!viewer || !(width > 0) || width === timelineWidth) { return; }
+    timelineWidth = width;
+    applyClockRate();
+    syncClockState();
+}
+
+// Narrow (or widen) the window of the event the clock plays through to start through end
+// (milliseconds since the epoch: within the event, and at least MIN_WINDOW long, or as long
+// as the event, if it's shorter). If the clock's time is outside it, it's moved to its
+// middle; otherwise it stays. The clock's multiplier follows the window's length, so the
+// playhead keeps its pace across the timeline.
+export function setClockWindow(start, end, { record = true } = {}) {
+    if (!viewer || !eventClockSet) { return; }
+    const span = eventSpan.end - eventSpan.start;
+    const length = Math.min(span, Math.max(MIN_WINDOW, end - start));
+    start = Math.min(Math.max(start, eventSpan.start), eventSpan.end - length);
+    end = start + length;
+    const clock = viewer.clock;
+    clock.startTime = Cesium.JulianDate.fromDate(new Date(start));
+    clock.stopTime = Cesium.JulianDate.fromDate(new Date(end));
+    const now = Cesium.JulianDate.toDate(clock.currentTime).getTime();
+    if (now < start || now > end) {
+        clock.currentTime = Cesium.JulianDate.fromDate(new Date((start + end) / 2));
+    }
+    applyClockRate();
+    syncClockState();
+    if (record) { recordWindowSoon(); }
+}
+
+// Record the window in the URL (see recordView()) once it's stopped changing for a moment
+// (e.g. a drag's ended), in place of the current entry: windows aren't history
+const RECORD_WINDOW_MS = 400;
+let recordWindowTimer = null;
+function recordWindowSoon() {
+    clearTimeout(recordWindowTimer);
+    const event = currentEvent;
+    recordWindowTimer = setTimeout(() => {
+        if (viewer && currentEvent === event && mode === 'event') { recordView(window.history.replaceState); }
+    }, RECORD_WINDOW_MS);
+}
+
+// The window back to the whole event
+function resetClockWindow() {
+    const clock = viewer.clock;
+    clock.startTime = Cesium.JulianDate.fromDate(new Date(eventSpan.start));
+    clock.stopTime = Cesium.JulianDate.fromDate(new Date(eventSpan.end));
+    applyClockRate();
+}
+
+// Move the event's clock's now to a time (milliseconds since the epoch), within its window
+export function setClockNow(time) {
     if (!viewer) { return; }
     const clock = viewer.clock;
     const start = Cesium.JulianDate.toDate(clock.startTime).getTime();
-    const stop = Cesium.JulianDate.toDate(clock.stopTime).getTime();
-    clock.currentTime = Cesium.JulianDate.fromDate(new Date(Math.min(stop, Math.max(start, time))));
+    const end = Cesium.JulianDate.toDate(clock.stopTime).getTime();
+    clock.currentTime = Cesium.JulianDate.fromDate(new Date(Math.min(end, Math.max(start, time))));
     syncClockState();
+}
+
+// Move the event's clock's now to a time anywhere in the event: within the window, the window stays
+// put; outside it, the window moves (as long as it was) to be centred on the time, or as near
+// as the event's ends allow
+export function jumpClockNowTo(time) {
+    if (!viewer || !eventClockSet) { return; }
+    time = Math.min(eventSpan.end, Math.max(eventSpan.start, time));
+    const clock = viewer.clock;
+    const start = Cesium.JulianDate.toDate(clock.startTime).getTime();
+    const end = Cesium.JulianDate.toDate(clock.stopTime).getTime();
+    if (time < start || time > end) {
+        const length = end - start;
+        setClockWindow(time - length / 2, time + length / 2);
+    }
+    setClockNow(time);
 }
 
 // Whether the side panel covers the globe (the vertical layout's expanded panel)
@@ -544,11 +677,20 @@ export function showEvent(event, { flyTo = true, onHover = null, onSelect = null
             // The event's clock, now: Cesium would copy it from the CZML on a later tick,
             // after the view's been recorded
             clockDataSource.clock?.getValue(viewer.clock);
+            eventSpan = {
+                start: Cesium.JulianDate.toDate(viewer.clock.startTime).getTime(),
+                end: Cesium.JulianDate.toDate(viewer.clock.stopTime).getTime(),
+            };
+            viewer.clock.clockRange = Cesium.ClockRange.LOOP_STOP;
+            resetClockWindow();
             eventClockSet = true;
             if (hash) {
                 urlLoadHashSucceeded = hashToViewer(viewer, hash);
-                // The hash sets the camera and clock (which waits, if paused)
+                // The hash sets the camera and clock (which waits, if paused), and its window,
+                // kept within the event
                 if (urlLoadHashSucceeded) {
+                    setClockWindow(Cesium.JulianDate.toDate(viewer.clock.startTime).getTime(),
+                        Cesium.JulianDate.toDate(viewer.clock.stopTime).getTime(), { record: false });
                     if (clockPauses.size) {
                         resumeAnimating = viewer.clock.shouldAnimate;
                         viewer.clock.shouldAnimate = false;
@@ -606,10 +748,15 @@ export function showEvent(event, { flyTo = true, onHover = null, onSelect = null
                     if (shadow.name === 'penumbralShadow') {
                         addPenumbralShadows(shadowDataSource, compact.stepKm);
                     } else {
+                        umbralShadowEntities = shadowDataSource.entities.values.filter(entity => entity.polygon);
                         styleAreas(shadowDataSource, describeUmbra, areaHighlights.shadow, 'umbralShadow',
                             SHADOW_HIGHLIGHT_ALPHA);
                     }
                     setDrawn(shadow.name, new MovingAreas(viewer.scene, groundLayers[shadow.name], shadowDataSource));
+                    if (shadow.name === 'umbralShadow') {
+                        shadowLit = false;
+                        updateShadowLit();
+                    }
                 });
             }), shadow.name).catch(err => {
                 console.warn('Unable to load ' + shadow.label + ' for ' + event.iso + ': ' + err);
@@ -706,6 +853,7 @@ function addUmbralTrack(czml) {
         limitColor: trackLineColors.limit,
         centralColor: trackLineColors.central,
         lineWidth: TRACK_LINE_WIDTH,
+        marksParent: windowMarks,
     });
     features.set(track.feature, {
         entity: track.feature,
@@ -934,9 +1082,10 @@ function bandHierarchy(outer, inner) {
 }
 
 // Where to fly to for an event: 10,000 km above the middle of its central line (from its
-// umbral track CZML)
+// umbral track CZML), or, for a non-central eclipse, which has none, of its northern limit
 function cameraPosition(czml) {
-    const packet = czml.find(p => p.id?.startsWith('track_central_line_'));
+    const packet = czml.find(p => p.id?.startsWith('track_central_line_'))
+        ?? czml.find(p => p.id?.startsWith('track_north_line_'));
     const degrees = packet.polyline.positions.cartographicDegrees;
     const points = degrees.length / 3;
     const middle = Math.min(Math.round(points / 2), points - 1) * 3;
@@ -1052,38 +1201,107 @@ function pickedFeature(picked) {
 }
 
 // Picking renders the scene, so mouse moves are picked at most once per frame: the track
-// under the mouse in 'tracks' mode, or the event's feature in 'event' mode
+// under the mouse in 'tracks' mode, or the event's feature in 'event' mode. The mouse's last
+// position on the globe is kept (until it leaves), to pick again while it's still, as what's
+// under it moves (see repickParked()).
+//
+// Cesium hears the mouse move anywhere on the page (so a drag carries on off the globe), but
+// only moves over the globe itself pick: not over what's laid over it (the toolbar and its
+// panels, the range column, the clock's controls, the collapse button...), which
+// would otherwise highlight what's beneath them.
 let pendingMove = null;
+let mousePosition = null;
+let overGlobe = false;
+function onPointerEnter() {
+    overGlobe = true;
+    updateGlobeHandles();
+}
 function onMouseMove({ endPosition }) {
+    if (overGlobe) { mousePosition = Cesium.Cartesian2.clone(endPosition, mousePosition ?? undefined); }
+    if (windowHandleDrag) {
+        dragWindowHandleTo(endPosition);
+        return;
+    }
+    if (shadowDrag) {
+        dragShadowTo(endPosition);
+        return;
+    }
+    if (!overGlobe) { return; }
+    pickAt(endPosition);
+}
+
+function pickAt(position) {
     const scheduled = pendingMove !== null;
-    pendingMove = Cesium.Cartesian2.clone(endPosition);
+    pendingMove = Cesium.Cartesian2.clone(position);
     if (scheduled) { return; }
     requestAnimationFrame(() => {
         const position = pendingMove;
         pendingMove = null;
         if (!viewer) { return; }
+        // Without hovering, this is a touch dragging the globe: nothing's hovered (only what's
+        // tapped is highlighted, one thing at a time)
+        if (noHover.matches) { return; }
         if (mode === 'tracks') {
-            // Without hovering, this is a touch dragging the globe: nothing's hovered
-            if (!noHover.matches) { setHovered(trackAt(position)); }
-        } else {
-            setHoveredFeature(featureAt(position));
+            setHovered(trackAt(position));
+        } else if (mode === 'event' && !windowHandleDrag && !shadowDrag) {
+            // One of the window's handles (see below), over everything, or else a feature
+            const handle = windowHandleUnder(position);
+            setHoveredWindowHandle(handle);
+            setHoveredFeature(handle === null ? featureAt(position) : null);
         }
     });
 }
 
-// Clicking an event's feature selects it, or, if it's selected already, unselects it;
-// clicking anywhere else unselects any
-function onEventClick({ position }) {
-    const entity = featureAt(position);
-    setSelectedFeature(entity && entity !== selected?.entity ? entity : null, position);
+// After each frame: with the mouse still on the globe, what's under it changes as the
+// shadows animate, or the camera moves on its own (flying, or drifting after a drag), so
+// it's picked again, at most every REPICK_MS, while the clock's time or the camera's view
+// has changed since it last was
+const REPICK_MS = 100;
+let lastRepick = 0;
+const repickedTime = new Cesium.JulianDate();
+const repickedView = new Cesium.Matrix4();
+function repickParked() {
+    if (!viewer || !mousePosition || pendingMove || noHover.matches) { return; }
+    const now = performance.now();
+    if (now - lastRepick < REPICK_MS) { return; }
+    const time = viewer.clock.currentTime;
+    const view = viewer.scene.camera.viewMatrix;
+    if (Cesium.JulianDate.equals(time, repickedTime) && Cesium.Matrix4.equals(view, repickedView)) { return; }
+    lastRepick = now;
+    Cesium.JulianDate.clone(time, repickedTime);
+    Cesium.Matrix4.clone(view, repickedView);
+    pickAt(mousePosition);
 }
 
-// Leaving the globe (e.g. for the side panel) leaves any track or feature
+// Clicking an event's feature selects it, or, if it's selected already, unselects it;
+// clicking anywhere else unselects any. Clicking the umbral track also takes the event's
+// clock to when the umbral shadow's centred on the point of its central line nearest the
+// click (where its document says: see UmbralTrack.timeNear()), playing or paused as it was.
+function onEventClick({ position }) {
+    // Pressing a window handle drags it (see below): it's not a click
+    if (windowHandleUnder(position) !== null) { return; }
+    // Nor is letting go of the umbral shadow, dragged
+    if (shadowDragged) { return; }
+    const entity = featureAt(position);
+    setSelectedFeature(entity && entity !== selected?.entity ? entity : null, position);
+    const track = layers.umbralTrack.drawn;
+    if (entity && entity === track?.feature) {
+        const time = track.timeNear(surfaceAt(position));
+        if (time !== null) { jumpClockNowTo(time); }
+    }
+}
+
+// Leaving the globe (for the side panel, or anything laid over the globe) leaves any track or
+// feature (but not a handle being dragged)
 function onMouseLeave() {
+    overGlobe = false;
     pendingMove = null;
+    mousePosition = null;
     if (!viewer) { return; }
+    if (!windowHandleDrag) { setHoveredWindowHandle(null); }
     setHovered(null);
-    setHoveredFeature(null);
+    if (!shadowDrag) { setHoveredFeature(null); }
+    updateGlobeHandles();
 }
 
 // The globe's cursor: it's grabbed to move the camera (grabbing while it's held), and
@@ -1092,13 +1310,184 @@ let grabbing = false;
 function updateCursor() {
     if (!viewer) { return; }
     const over = mode === 'tracks' ? hoveredIso : hoveredFeature;
-    viewer.canvas.style.cursor = grabbing ? 'grabbing' : over ? 'pointer' : 'grab';
+    viewer.canvas.style.cursor = grabbing || windowHandleDrag || shadowDrag ? 'grabbing'
+        : hoveredWindowHandle !== null || shadowHovered() ? 'grab' : over ? 'pointer' : 'grab';
 }
+
+// The globe's handles (see clock.svelte.js for the words): the window handles and, as a now
+// handle, the umbral shadow, all dragged with the camera staying put.
+//
+// The window handles: while the mouse is over the globe (not over anything laid over it), or
+// one's dragged, the umbral track's marks of the window's ends are handles (see
+// UmbralTrack.setHandles()), to drag along the track, moving the window's end with them
+// (where the umbra reaches, or leaves, the central line at the point nearest the mouse: see
+// UmbralTrack.endTimeNear()). The range column's handle for the same end lights up with its
+// handle here (see globeWindowHandles).
+let hoveredWindowHandle = null; // the end (0: the window's start, 1: its end) or null
+let windowHandleDrag = null; // { end, offset (ms: from the mouse's time to the end's, as grabbed) }
+
+// The window handle at a point on the screen (its end, or null): on it, or within
+// HANDLE_SLOP pixels of it, as they're thin, seen from afar
+const HANDLE_SLOP = 6;
+function windowHandleUnder(position) {
+    const track = layers.umbralTrack.drawn;
+    const point = track && surfaceAt(position);
+    if (!point) { return null; }
+    const scene = viewer.scene;
+    const metersPerPixel = scene.camera.getPixelSize(new Cesium.BoundingSphere(point, 0),
+        scene.drawingBufferWidth, scene.drawingBufferHeight);
+    return track.handleAt(point, HANDLE_SLOP * metersPerPixel);
+}
+
+function setHoveredWindowHandle(end) {
+    if (end === hoveredWindowHandle) { return; }
+    hoveredWindowHandle = end;
+    updateGlobeHandles();
+}
+
+// Show the globe's handles as they are, and say so (to the range column and the timeline)
+function updateGlobeHandles() {
+    const track = layers.umbralTrack.drawn;
+    const dragged = windowHandleDrag?.end ?? null;
+    track?.setHandles(mode === 'event' && (overGlobe || dragged !== null), hoveredWindowHandle, dragged);
+    globeWindowHandles.hovered = hoveredWindowHandle;
+    globeWindowHandles.dragging = dragged;
+    const shadowHeld = !!shadowDrag;
+    setNowHandle('globe', 'hovered', shadowHovered() && !shadowHeld);
+    setNowHandle('globe', 'dragging', shadowHeld);
+    updateShadowLit();
+    updateCursor();
+}
+
+// The umbral shadow's entities (its areas: see MovingAreas), once loaded
+let umbralShadowEntities = [];
+
+// The umbral shadow is lit (highlighted, and outlined like the track's lines) while any now
+// handle is hovered or dragged: itself, or the timeline's or the range column's (but only
+// hovering it on the globe shows its tooltip: see setHoveredFeature())
+let shadowLit = false;
+function updateShadowLit() {
+    if (!viewer) { return; }
+    const lit = mode === 'event' && (nowHandle.hovered !== null || nowHandle.dragging !== null || shadowHovered());
+    if (lit !== shadowLit) {
+        shadowLit = lit;
+        for (const entity of umbralShadowEntities) { applyHighlight(entity); }
+    }
+    layers.umbralShadow.drawn?.setOutline(lit ? umbralShadowEntities : [], trackLineColors.central, TRACK_LINE_WIDTH);
+}
+
+// Pressing a window handle, or the umbral shadow, grabs it
+function onGlobePress({ position }) {
+    shadowDragged = false;
+    if (mode !== 'event' || !eventClockSet) { return; }
+    if (hoveredWindowHandle === null) {
+        grabShadow(position);
+        return;
+    }
+    const end = hoveredWindowHandle;
+    const time = layers.umbralTrack.drawn?.endTimeNear(surfaceAt(position), end);
+    if (time == null) { return; }
+    const endTime = end === 0 ? clockState.windowStart : clockState.windowEnd;
+    windowHandleDrag = { end, offset: endTime - time };
+    viewer.scene.screenSpaceCameraController.enableInputs = false;
+    updateGlobeHandles();
+}
+
+// Dragged past the other end's handle, the window handles swap (as the range column's do):
+// the one dragged becomes the other end's, and the other stays where it is, as the end it
+// now is. Where the marks are crossed already (a window shorter than the umbra takes to
+// pass), they don't, until they're uncrossed.
+function dragWindowHandleTo(position) {
+    const track = layers.umbralTrack.drawn;
+    const point = surfaceAt(position);
+    // When an end would be for its mark to be at the mouse (as grabbed)
+    const endTimeAtMouse = end => {
+        const time = track?.endTimeNear(point, end);
+        return time == null ? null : time + windowHandleDrag.offset;
+    };
+    const { windowStart, windowEnd } = clockState;
+    const { end } = windowHandleDrag;
+    const other = 1 - end;
+    // When the dragged end would be for its mark to be where the other end's is
+    const otherAsThis = track?.endTimeAs(end === 0 ? windowEnd : windowStart, other, end) ?? null;
+    const crossed = otherAsThis !== null && (end === 0 ? windowStart > otherAsThis : windowEnd < otherAsThis);
+    const past = crossed || otherAsThis === null ? null : endTimeAtMouse(other);
+    if (past !== null && (end === 0 ? past > windowEnd : past < windowStart)) {
+        windowHandleDrag.end = other;
+        if (end === 0) {
+            setClockWindow(otherAsThis, Math.max(Math.min(past, eventSpan.end), otherAsThis + MIN_WINDOW));
+        } else {
+            setClockWindow(Math.min(Math.max(past, eventSpan.start), otherAsThis - MIN_WINDOW), otherAsThis);
+        }
+        updateGlobeHandles();
+        return;
+    }
+    const time = endTimeAtMouse(end);
+    if (time === null) { return; }
+    if (end === 0) {
+        setClockWindow(Math.min(Math.max(time, eventSpan.start), windowEnd - MIN_WINDOW), windowEnd);
+    } else {
+        setClockWindow(windowStart, Math.max(Math.min(time, eventSpan.end), windowStart + MIN_WINDOW));
+    }
+}
+
+// The umbral shadow, a now handle, where the umbral track's document says when it's where
+// (see UmbralTrack.timeNear()): dragged, the clock paused, it follows the mouse along the
+// central line (keeping where it was grabbed), now staying within the window. Letting go of
+// it, dragged, isn't a click.
+let shadowDrag = null; // { offset (ms: from the mouse's time to now, as grabbed) }
+let shadowDragged = false; // whether the last press dragged the shadow
+
+// Whether the mouse is over the umbral shadow, and it can be dragged
+function shadowHovered() {
+    return mode === 'event' && !!hoveredFeature && features.get(hoveredFeature)?.layer === 'umbralShadow'
+        && !!layers.umbralTrack.drawn?.hasAxis;
+}
+
+function grabShadow(position) {
+    if (!shadowHovered()) { return; }
+    const time = layers.umbralTrack.drawn.timeNear(surfaceAt(position));
+    if (time === null) { return; }
+    shadowDrag = { offset: clockState.now - time };
+    pauseClock('dragging');
+    viewer.scene.screenSpaceCameraController.enableInputs = false;
+    updateGlobeHandles();
+}
+
+function dragShadowTo(position) {
+    const time = layers.umbralTrack.drawn?.timeNear(surfaceAt(position));
+    if (time == null) { return; }
+    shadowDragged = true;
+    setClockNow(time + shadowDrag.offset);
+}
+
+// Let go of whatever's dragged on the globe
+function endGlobeDrag() {
+    if (!windowHandleDrag && !shadowDrag) { return; }
+    windowHandleDrag = null;
+    if (shadowDrag) {
+        shadowDrag = null;
+        if (viewer) { resumeClock('dragging'); }
+    }
+    if (!viewer) { return; }
+    viewer.scene.screenSpaceCameraController.enableInputs = true;
+    if (overGlobe) {
+        updateGlobeHandles();
+        if (mousePosition) { pickAt(mousePosition); }
+    } else {
+        // Let go off the globe: nothing's hovered
+        hoveredWindowHandle = null;
+        setHoveredFeature(null);
+        updateGlobeHandles();
+    }
+}
+
 function onGrab() {
     grabbing = true;
     updateCursor();
 }
 function onRelease() {
+    endGlobeDrag();
     if (!grabbing) { return; }
     grabbing = false;
     updateCursor();
@@ -1115,11 +1504,26 @@ function onTrackClick({ position }) {
     }
 }
 
+// The track highlighted on the globe: the one hovered there, or else the one hovered in the
+// list of matching tracks (see setListedTrack()), or else the selected one
+function highlightTracks() {
+    manyTracks?.highlight(hoveredIso ?? listedIso ?? selectedTrack?.iso ?? null);
+}
+
+// Highlight a track (by iso; null for none) for its row in the list of matching tracks
+// (see MatchingList), hovered: only highlighted, with no tooltip
+let listedIso = null;
+export function setListedTrack(iso) {
+    if (iso === listedIso) { return; }
+    listedIso = iso;
+    if (viewer) { highlightTracks(); }
+}
+
 // Highlight a track by iso (null for none), or, while none is, the selected one
 function setHovered(iso) {
     if (iso === hoveredIso) { return; }
     hoveredIso = iso;
-    manyTracks.highlight(iso ?? selectedTrack?.iso ?? null);
+    highlightTracks();
     updateCursor();
     onHoverTrack?.(iso);
 }
@@ -1135,7 +1539,7 @@ let selectedTrack = null; // { iso, point: Cartesian3 | undefined }
 function setSelectedTrack(iso, position) {
     if (iso === (selectedTrack?.iso ?? null)) { return; }
     selectedTrack = iso ? { iso, point: (position && surfaceAt(position)) ?? undefined } : null;
-    manyTracks?.highlight(hoveredIso ?? iso);
+    highlightTracks();
     onSelectTrack?.(iso);
     updateSelectedPosition();
 }
@@ -1151,6 +1555,7 @@ function setHoveredFeature(entity) {
     if (previous) { applyHighlight(previous); }
     if (entity) { applyHighlight(entity); }
     updateCursor();
+    updateGlobeHandles();
     reportHovered();
 }
 
@@ -1161,9 +1566,11 @@ function reportHovered() {
     onHoverFeature?.(shown ? features.get(hoveredFeature).label() : null);
 }
 
-// A feature is highlighted while it's hovered or selected (so up to two are at once)
+// A feature is highlighted while it's hovered or selected (so up to two are at once with a
+// mouse; without hovering, only the selected one is)
 function applyHighlight(entity) {
-    features.get(entity)?.highlight(entity === hoveredFeature || entity === selected?.entity);
+    features.get(entity)?.highlight(entity === hoveredFeature || entity === selected?.entity
+        || (shadowLit && umbralShadowEntities.includes(entity)));
 }
 
 // Select an event's feature (an entity: see `features`; null for none), clicked at a point

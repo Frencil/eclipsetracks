@@ -10,9 +10,9 @@
     // it, with the Moon (the ring's inner size) come that far over it from the right
     // (whichever way the Moon really comes from: this only shows how much of the Sun it
     // covers), the ring showing all round however far; an annular eclipse is the ring alone
-    // around the Moon; a total one's rays float, with no ring; a hybrid has the ring's left
+    // around the Moon; a total one's rays float, with no ring, and reach further; a hybrid has the ring's left
     // half.
-    import { CORONA_INNER, circle, corona } from '../lib/eclipse_symbols.js';
+    import { CORONA_INNER, circle, corona, totalCorona } from '../lib/eclipse_symbols.js';
 
     let { type = null, magnitude = null, size = 64 } = $props();
 
@@ -28,7 +28,7 @@
 <svg width={size} height={size} viewBox="0 0 100 100" aria-hidden="true"
      class="shrink-0 rounded-base border border-surface-500 bg-surface-900">
     <g transform="translate(12 12) scale(0.76)" class="fill-warning-500 stroke-warning-500">
-        <path d={corona} stroke="none" />
+        <path d={type === 'total' && magnitude === null ? totalCorona : corona} stroke="none" />
         {#if magnitude !== null}
             <defs>
                 <mask id="{id}-sun">
