@@ -536,6 +536,7 @@ function setMode(next) {
     mode = next;
     const timeless = mode === 'tracks';
     applyModeLook();
+    updateGlobeHandles();
     // The event's clock pauses while it's hidden, and carries on when it's shown again
     if (timeless) {
         pauseClock('tracks');
@@ -749,7 +750,7 @@ export function showEvent(event, { flyTo = true, onHover = null, onSelect = null
                         addPenumbralShadows(shadowDataSource, compact.stepKm);
                     } else {
                         umbralShadowEntities = shadowDataSource.entities.values.filter(entity => entity.polygon);
-                        styleAreas(shadowDataSource, describeUmbra, areaHighlights.shadow, 'umbralShadow',
+                        styleAreas(shadowDataSource, describeDraggableUmbra, areaHighlights.shadow, 'umbralShadow',
                             SHADOW_HIGHLIGHT_ALPHA);
                     }
                     setDrawn(shadow.name, new MovingAreas(viewer.scene, groundLayers[shadow.name], shadowDataSource));
@@ -863,6 +864,17 @@ function addUmbralTrack(czml) {
         layer: 'umbralTrack',
     });
     setDrawn('umbralTrack', track);
+    updateGlobeHandles();
+    // The umbral shadow can be dragged now (where the track has an axis): its tooltips, if
+    // it's already selected or hovered, say so (see describeDraggableUmbra())
+    refreshLabels();
+}
+
+// Tooltips' descriptions, again, for what's selected and hovered (where what they say has
+// changed)
+function refreshLabels() {
+    if (selected) { onSelectFeature?.(features.get(selected.entity)?.label() ?? null); }
+    reportHovered();
 }
 
 // Every polygon of a data source, as an area (see styleArea())
@@ -956,6 +968,11 @@ function umbralCoverage() {
 
 // The umbral track's and shadow's: the event type's symbol, and the umbra's coverage (a
 // range for a hybrid eclipse, total in part; otherwise the greatest), on a line of its own
+// The umbral shadow's: the umbra's, and, where it can be dragged (see grabShadow()), saying so
+function describeDraggableUmbra() {
+    return { ...describeUmbra(), grab: !!layers.umbralTrack.drawn?.hasAxis };
+}
+
 function describeUmbra() {
     const type = currentEvent?.type ?? null;
     const coverage = umbralCoverage();
@@ -1318,7 +1335,7 @@ function updateCursor() {
 // handle, the umbral shadow, all dragged with the camera staying put.
 //
 // The window handles: while the mouse is over the globe (not over anything laid over it), or
-// one's dragged, the umbral track's marks of the window's ends are handles (see
+// one's dragged, or always without a mouse (nothing hovers to bring them up), the umbral track's marks of the window's ends are handles (see
 // UmbralTrack.setHandles()), to drag along the track, moving the window's end with them
 // (where the umbra reaches, or leaves, the central line at the point nearest the mouse: see
 // UmbralTrack.endTimeNear()). The range column's handle for the same end lights up with its
@@ -1327,8 +1344,10 @@ let hoveredWindowHandle = null; // the end (0: the window's start, 1: its end) o
 let windowHandleDrag = null; // { end, offset (ms: from the mouse's time to the end's, as grabbed) }
 
 // The window handle at a point on the screen (its end, or null): on it, or within
-// HANDLE_SLOP pixels of it, as they're thin, seen from afar
+// HANDLE_SLOP pixels of it (TOUCH_HANDLE_SLOP, without a mouse: a finger's less exact), as
+// they're thin, seen from afar
 const HANDLE_SLOP = 6;
+const TOUCH_HANDLE_SLOP = 14;
 function windowHandleUnder(position) {
     const track = layers.umbralTrack.drawn;
     const point = track && surfaceAt(position);
@@ -1336,7 +1355,7 @@ function windowHandleUnder(position) {
     const scene = viewer.scene;
     const metersPerPixel = scene.camera.getPixelSize(new Cesium.BoundingSphere(point, 0),
         scene.drawingBufferWidth, scene.drawingBufferHeight);
-    return track.handleAt(point, HANDLE_SLOP * metersPerPixel);
+    return track.handleAt(point, (noHover.matches ? TOUCH_HANDLE_SLOP : HANDLE_SLOP) * metersPerPixel);
 }
 
 function setHoveredWindowHandle(end) {
@@ -1349,7 +1368,7 @@ function setHoveredWindowHandle(end) {
 function updateGlobeHandles() {
     const track = layers.umbralTrack.drawn;
     const dragged = windowHandleDrag?.end ?? null;
-    track?.setHandles(mode === 'event' && (overGlobe || dragged !== null), hoveredWindowHandle, dragged);
+    track?.setHandles(mode === 'event' && (overGlobe || dragged !== null || noHover.matches), hoveredWindowHandle, dragged);
     globeWindowHandles.hovered = hoveredWindowHandle;
     globeWindowHandles.dragging = dragged;
     const shadowHeld = !!shadowDrag;
@@ -1376,15 +1395,16 @@ function updateShadowLit() {
     layers.umbralShadow.drawn?.setOutline(lit ? umbralShadowEntities : [], trackLineColors.central, TRACK_LINE_WIDTH);
 }
 
-// Pressing a window handle, or the umbral shadow, grabs it
+// Pressing a window handle, or the umbral shadow, grabs it: the one hovered or, without a
+// mouse (nothing's hovered), the one pressed
 function onGlobePress({ position }) {
     shadowDragged = false;
     if (mode !== 'event' || !eventClockSet) { return; }
-    if (hoveredWindowHandle === null) {
-        grabShadow(position);
+    const end = noHover.matches ? windowHandleUnder(position) : hoveredWindowHandle;
+    if (end === null) {
+        grabShadow(position, noHover.matches ? featureAt(position) : hoveredFeature);
         return;
     }
-    const end = hoveredWindowHandle;
     const time = layers.umbralTrack.drawn?.endTimeNear(surfaceAt(position), end);
     if (time == null) { return; }
     const endTime = end === 0 ? clockState.windowStart : clockState.windowEnd;
@@ -1438,14 +1458,20 @@ function dragWindowHandleTo(position) {
 let shadowDrag = null; // { offset (ms: from the mouse's time to now, as grabbed) }
 let shadowDragged = false; // whether the last press dragged the shadow
 
-// Whether the mouse is over the umbral shadow, and it can be dragged
-function shadowHovered() {
-    return mode === 'event' && !!hoveredFeature && features.get(hoveredFeature)?.layer === 'umbralShadow'
+// Whether a feature is the umbral shadow, and it can be dragged
+function draggableShadow(feature) {
+    return mode === 'event' && !!feature && features.get(feature)?.layer === 'umbralShadow'
         && !!layers.umbralTrack.drawn?.hasAxis;
 }
 
-function grabShadow(position) {
-    if (!shadowHovered()) { return; }
+// Whether the mouse is over the umbral shadow, and it can be dragged
+function shadowHovered() {
+    return draggableShadow(hoveredFeature);
+}
+
+// Grab the umbral shadow, pressed at a point on the screen (`feature`: what's there)
+function grabShadow(position, feature) {
+    if (!draggableShadow(feature)) { return; }
     const time = layers.umbralTrack.drawn.timeNear(surfaceAt(position));
     if (time === null) { return; }
     shadowDrag = { offset: clockState.now - time };

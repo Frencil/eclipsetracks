@@ -18,7 +18,7 @@
     import { setClockNow, setClockWindow } from '../lib/globe.js';
     import RangeSlider from './RangeSlider.svelte';
 
-    let { page, width, top = 0, bottom = 0 } = $props();
+    let { page, width, top = 0, bottom = 0, open = true } = $props();
 
     // A window handle on the globe (its end: 0, 1 or null), as the slider's part for it
     const handlePart = end => (end === null ? null : 'handle' + end);
@@ -26,7 +26,10 @@
     const parseYear = text => (/^\s*-?\d+\s*$/.test(text) ? Number.parseInt(text, 10) : null);
 </script>
 
-<div data-range-column class="absolute left-0 border-r border-surface-800 bg-surface-950"
+<!-- Collapsed (`open` false: the vertical layout's, see App), it slides off to the left -->
+<div data-range-column inert={!open}
+     class="absolute left-0 border-r border-surface-800 bg-surface-950 transition-transform duration-200 ease-out
+            {open ? '' : '-translate-x-full'}"
      style:width="{width}px" style:top="{top}px" style:bottom="{bottom}px">
     <!-- Below the side panel's collapse button (beside the globe), the column's top edge
          carries on the button's bottom border to the column's right edge, where the button's

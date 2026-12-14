@@ -96,12 +96,12 @@ export function crossingSeconds(speed, width) {
     return atOne * Math.pow(speed, -k);
 }
 
-// Times are shown in the viewer's own time zone, where the browser says what it is (as good
-// as always), or, chosen instead (`timeZone.utc`), in UTC. Where the viewer's zone is UTC,
-// there's no choice.
+// Times are shown in UTC (`timeZone.utc`, the default), or, chosen instead, in the viewer's
+// own time zone, where the browser says what it is (as good as always). Where the viewer's
+// zone is UTC, there's no choice.
 export const LOCAL_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 export const LOCAL_IS_UTC = ['UTC', 'Etc/UTC', 'Etc/GMT', 'GMT', 'Etc/Universal', 'Etc/Zulu'].includes(LOCAL_TIME_ZONE);
-export const timeZone = $state({ utc: LOCAL_IS_UTC });
+export const timeZone = $state({ utc: true });
 
 // The time zone times are shown in (reading timeZone, so whatever shows a time follows it)
 export function shownZone() {

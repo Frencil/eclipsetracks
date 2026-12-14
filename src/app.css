@@ -138,6 +138,53 @@
 .cesium-viewer .cesium-viewer-toolbar .cesium-sceneModePicker-wrapper {
     margin: 0;
 }
+
+/* The group's buttons (see lib/toolbar.js), collapsed (by default) under the tools button at
+   its right end, swiping out leftward from under it. Hidden (once it's swiped away) while
+   collapsed. The toolbar, and so its panels, are over the globe's tooltips (see
+   GlobeTooltip), but under the side panel. */
+.cesium-viewer .cesium-viewer-toolbar {
+    z-index: 6;
+}
+/* Only the toolbar's own parts take the pointer: its box (as big as the group's, wherever the
+   group's swiped to, and the scene mode picker's drop down's, open or not) lets it through
+   to the globe, so pressing just below the buttons presses the globe */
+.cesium-viewer .cesium-viewer-toolbar,
+.cesium-viewer .cesium-viewer-toolbar .et-tools-group,
+.cesium-viewer .cesium-viewer-toolbar .cesium-sceneModePicker-wrapper {
+    pointer-events: none;
+}
+.cesium-viewer .cesium-viewer-toolbar :is(button, input, ul, .cesium-baseLayerPicker-dropDown, .cesium-navigation-help) {
+    pointer-events: auto;
+}
+.cesium-viewer .cesium-viewer-toolbar .et-tools-group {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    transform: translateX(100%);
+    visibility: hidden;
+    transition: transform 0.2s ease-in, visibility 0s 0.2s;
+}
+.cesium-viewer .cesium-viewer-toolbar.et-tools-open .et-tools-group {
+    transform: none;
+    visibility: visible;
+    transition: transform 0.2s ease-out;
+}
+.cesium-viewer .cesium-viewer-toolbar .et-tools-toggle {
+    position: relative;
+    z-index: 1;
+}
+/* Collapsed, the tools button's the group's only one: its outer corner's rounded */
+.cesium-viewer .cesium-viewer-toolbar:not(.et-tools-open) .et-tools-toggle {
+    border-bottom-left-radius: var(--radius-base);
+}
+.cesium-viewer .cesium-viewer-toolbar.et-tools-open .et-tools-toggle {
+    color: var(--color-warning-500);
+}
+.cesium-viewer .cesium-viewer-toolbar.et-tools-open .et-tools-closed-icon,
+.cesium-viewer .cesium-viewer-toolbar:not(.et-tools-open) .et-tools-open-icon {
+    display: none;
+}
 .cesium-viewer .cesium-viewer-toolbar .cesium-button.cesium-toolbar-button {
     display: flex;
     align-items: center;
@@ -220,7 +267,7 @@
    panel's colours and type, with our scroll bars. */
 .cesium-viewer .cesium-viewer-toolbar :is(.cesium-baseLayerPicker-dropDown, .cesium-navigation-help) {
     top: 39px;
-    right: 0;
+    right: -40px; /* past the tools button, to the globe's edge (see .et-tools-group) */
     margin-top: 0;
     border: 1px solid var(--color-surface-800);
     border-right: 0;
